@@ -1,531 +1,485 @@
-"""HGDP 53-population closeness, 2-way ancestry oracle, heterozygosity, and chromosome painting HMM."""
+"""Global 53-ethnicity closeness, 1,378-pair 2-way mixture oracle, & genome-wide heterozygosity.
+
+Streams UCSC `hgdpGeo.txt.gz` once across ~300,000+ unambiguous non-palindromic SNPs
+(automatically aligning minus-strand HGDP records) and computes:
+1. Exact diploid allele-frequency log-likelihood & RMS genetic distance across all 53 HGDP groups
+2. Exact 2-way mixture proportions across all 1,378 population pairs (closed-form Gram least-squares
+   screening across all 1,378 pairs + exact diploid maximum-likelihood refinement on top pairs)
+3. 7-region & 5-continent global ancestry proportions with chromosome block-jackknife 95% CIs
+4. Observed genome-wide heterozygosity vs. expected heterozygosity (2pq) of all 53 HGDP groups
+"""
 
 from __future__ import annotations
 
+import dataclasses
 import gzip
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Dict, List, Tuple
 
 import numpy as np
+from scipy.optimize import minimize, minimize_scalar
 
-from .parser import RawGenome
-from .references import POP_NAMES, PRETTY_NAME, REGION_MAP, get_pop_coords
+from .parser import ParsedDNA
+from .references import (
+    CONTINENT_ORDER,
+    CONTINENT_POPS,
+    PRETTY_NAME,
+    REGION_MAP,
+    REGION_ORDER,
+    ReferenceBundle,
+    TRUE_COORDS,
+)
 
 PALINDROMES = {("A", "T"), ("T", "A"), ("C", "G"), ("G", "C")}
 COMP = {"A": "T", "T": "A", "C": "G", "G": "C"}
+AUTOSOME_CHROMS = {f"chr{i}": i for i in range(1, 23)}
 
 
-@dataclass
+@dataclasses.dataclass
+class HGDPMatchedData:
+    """In-memory matched SNP matrix shared across global ancestry, heterozygosity & chromosome painting."""
+
+    pop_names: list[str]
+    pop_coords: dict[str, tuple[float, float]]
+    n_auto_snps: int
+    n_flipped: int
+    auto_chrom: np.ndarray
+    auto_pos: np.ndarray
+    auto_g_anc: np.ndarray
+    auto_freqs: np.ndarray
+    x_pos: np.ndarray
+    x_g_anc: np.ndarray
+    x_freqs: np.ndarray
+
+
+@dataclasses.dataclass
+class PopulationCloseness:
+    """Single-population genetic closeness result for one of the 53 HGDP ethnicities."""
+
+    rank: int
+    pop: str
+    pretty_name: str
+    region: str
+    lat: float
+    lon: float
+    mean_ll: float
+    rms_dist: float
+    closeness_score: float
+
+
+@dataclasses.dataclass
+class PairMixtureFit:
+    """2-way mixture fit for a pair of HGDP ethnicities."""
+
+    rank: int
+    pop1: str
+    pop2: str
+    pretty1: str
+    pretty2: str
+    region1: str
+    region2: str
+    weight1_pct: float
+    weight2_pct: float
+    mean_ll: float
+    rms_dist: float
+    delta_ll_vs_best_single: float
+
+
+@dataclasses.dataclass
+class HeterozygosityEntry:
+    """Genome-wide heterozygosity for one HGDP population or the user."""
+
+    rank: int
+    pop: str
+    pretty_name: str
+    region: str
+    het_pct: float
+    is_user: bool
+
+
+@dataclasses.dataclass
 class AncestryResults:
+    """Complete autosomal ancestry, 2-way oracle, regional breakdown, and heterozygosity results."""
+
     n_snps: int
     n_flipped: int
-    pop_results: List[dict]               # sorted closest -> farthest (53 items)
-    two_way_top: List[dict]               # top 15 2-way mixtures
-    best_single_ll: float
+    closeness_53: list[PopulationCloseness]
+    top_2way_pairs: list[PairMixtureFit]
+    top_cross_region_pairs: list[PairMixtureFit]
+    is_admixed_midpoint: bool
+    midpoint_explanation: str
+    region_proportions_pct: dict[str, float]
+    region_ci_95_pct: dict[str, tuple[float, float]]
+    continent_priors: dict[str, float]
     user_het_pct: float
     user_het_rank: int
-    het_entries: List[dict]               # 54 entries (53 pops + YOU)
-    painting: dict = field(default_factory=dict)
+    heterozygosity_all: list[HeterozygosityEntry]
 
 
-def _haploid_trans(d_morgan: float, rate_g: float, p_a: float) -> np.ndarray:
-    p_b = 1.0 - p_a
-    stay = np.exp(-rate_g * d_morgan)
-    return np.array(
-        [
-            [stay + (1.0 - stay) * p_a, (1.0 - stay) * p_b],
-            [(1.0 - stay) * p_a, stay + (1.0 - stay) * p_b],
-        ],
-        dtype=np.float64,
-    )
+def match_hgdp_snps(dna: ParsedDNA, refs: ReferenceBundle) -> HGDPMatchedData:
+    """Stream `hgdpGeo.txt.gz` once and align all unambiguous autosomal + Chr X SNPs."""
+    all_snps = dna.all_snps
+    is_male = dna.genetic_sex == "XY"
 
+    auto_chrom_l: list[int] = []
+    auto_pos_l: list[int] = []
+    auto_g_l: list[int] = []
+    auto_f_l: list[np.ndarray] = []
 
-def _diploid_trans(d_morgan: float, rate_g: float, p_a: float) -> np.ndarray:
-    h = _haploid_trans(d_morgan, rate_g, p_a)
-    t = np.zeros((3, 3), dtype=np.float64)
-    t[0, 0] = h[0, 0] * h[0, 0]
-    t[0, 1] = 2.0 * h[0, 0] * h[0, 1]
-    t[0, 2] = h[0, 1] * h[0, 1]
-    t[1, 0] = h[0, 0] * h[1, 0]
-    t[1, 1] = h[0, 0] * h[1, 1] + h[0, 1] * h[1, 0]
-    t[1, 2] = h[0, 1] * h[1, 1]
-    t[2, 0] = h[1, 0] * h[1, 0]
-    t[2, 1] = 2.0 * h[1, 0] * h[1, 1]
-    t[2, 2] = h[1, 1] * h[1, 1]
-    return t
+    x_pos_l: list[int] = []
+    x_g_l: list[int] = []
+    x_f_l: list[np.ndarray] = []
 
-
-def _run_diploid_hmm(
-    rows: List[Tuple[int, int, float, float]], rate_g: float, p_a: float
-) -> Tuple[np.ndarray, np.ndarray]:
-    n = len(rows)
-    if n == 0:
-        return np.array([]), np.array([], dtype=np.int32)
-    pos = np.array([r[0] for r in rows], dtype=np.float64)
-    g = np.array([r[1] for r in rows], dtype=np.int32)
-    pa = np.clip(np.array([r[2] for r in rows], dtype=np.float64), 0.005, 0.995)
-    pb = np.clip(np.array([r[3] for r in rows], dtype=np.float64), 0.005, 0.995)
-
-    em = np.zeros((n, 3), dtype=np.float64)
-    m0 = g == 0
-    m1 = g == 1
-    m2 = g == 2
-    em[m0, 0] = (1.0 - pa[m0]) ** 2
-    em[m0, 1] = (1.0 - pa[m0]) * (1.0 - pb[m0])
-    em[m0, 2] = (1.0 - pb[m0]) ** 2
-    em[m1, 0] = 2.0 * pa[m1] * (1.0 - pa[m1])
-    em[m1, 1] = pa[m1] * (1.0 - pb[m1]) + (1.0 - pa[m1]) * pb[m1]
-    em[m1, 2] = 2.0 * pb[m1] * (1.0 - pb[m1])
-    em[m2, 0] = pa[m2] ** 2
-    em[m2, 1] = pa[m2] * pb[m2]
-    em[m2, 2] = pb[m2] ** 2
-
-    pi = np.array([p_a ** 2, 2.0 * p_a * (1.0 - p_a), (1.0 - p_a) ** 2], dtype=np.float64)
-    alpha = np.zeros((n, 3), dtype=np.float64)
-    scale = np.zeros(n, dtype=np.float64)
-    alpha[0] = pi * em[0]
-    scale[0] = max(float(alpha[0].sum()), 1e-300)
-    alpha[0] /= scale[0]
-
-    trans_list = []
-    for i in range(1, n):
-        d_m = max((pos[i] - pos[i - 1]) / 1e8, 1e-6)
-        t = _diploid_trans(d_m, rate_g, p_a)
-        trans_list.append(t)
-        alpha[i] = (alpha[i - 1] @ t) * em[i]
-        scale[i] = max(float(alpha[i].sum()), 1e-300)
-        alpha[i] /= scale[i]
-
-    beta = np.zeros((n, 3), dtype=np.float64)
-    beta[-1] = 1.0
-    for i in range(n - 2, -1, -1):
-        beta[i] = trans_list[i] @ (em[i + 1] * beta[i + 1])
-        beta[i] /= scale[i + 1]
-
-    post = alpha * beta
-    post /= np.maximum(post.sum(axis=1, keepdims=True), 1e-300)
-    return pos, np.argmax(post, axis=1).astype(np.int32)
-
-
-def _run_haploid_hmm(
-    rows: List[Tuple[int, int, float, float]], rate_g: float, p_a: float
-) -> Tuple[np.ndarray, np.ndarray]:
-    n = len(rows)
-    if n == 0:
-        return np.array([]), np.array([], dtype=np.int32)
-    pos = np.array([r[0] for r in rows], dtype=np.float64)
-    g = np.array([r[1] for r in rows], dtype=np.int32)
-    pa = np.clip(np.array([r[2] for r in rows], dtype=np.float64), 0.005, 0.995)
-    pb = np.clip(np.array([r[3] for r in rows], dtype=np.float64), 0.005, 0.995)
-
-    em = np.zeros((n, 2), dtype=np.float64)
-    em[:, 0] = np.where(g == 1, pa, 1.0 - pa)
-    em[:, 1] = np.where(g == 1, pb, 1.0 - pb)
-
-    pi = np.array([p_a, 1.0 - p_a], dtype=np.float64)
-    alpha = np.zeros((n, 2), dtype=np.float64)
-    scale = np.zeros(n, dtype=np.float64)
-    alpha[0] = pi * em[0]
-    scale[0] = max(float(alpha[0].sum()), 1e-300)
-    alpha[0] /= scale[0]
-
-    trans_list = []
-    for i in range(1, n):
-        d_m = max((pos[i] - pos[i - 1]) / 1e8, 1e-6)
-        t = _haploid_trans(d_m, rate_g, p_a)
-        trans_list.append(t)
-        alpha[i] = (alpha[i - 1] @ t) * em[i]
-        scale[i] = max(float(alpha[i].sum()), 1e-300)
-        alpha[i] /= scale[i]
-
-    beta = np.zeros((n, 2), dtype=np.float64)
-    beta[-1] = 1.0
-    for i in range(n - 2, -1, -1):
-        beta[i] = trans_list[i] @ (em[i + 1] * beta[i + 1])
-        beta[i] /= scale[i + 1]
-
-    post = alpha * beta
-    post /= np.maximum(post.sum(axis=1, keepdims=True), 1e-300)
-    return pos, np.argmax(post, axis=1).astype(np.int32)
-
-
-def _extract_tracts(pos: np.ndarray, states: np.ndarray) -> List[Tuple[float, float, int]]:
-    tracts: List[Tuple[float, float, int]] = []
-    if len(pos) == 0:
-        return tracts
-    s_cur = int(states[0])
-    p_start = float(pos[0])
-    for i in range(1, len(pos)):
-        if int(states[i]) != s_cur:
-            mid = 0.5 * (float(pos[i - 1]) + float(pos[i]))
-            tracts.append((p_start, mid, s_cur))
-            s_cur = int(states[i])
-            p_start = mid
-    tracts.append((p_start, float(pos[-1]), s_cur))
-    return tracts
-
-
-def _compute_two_way_oracle(
-    g_vec: np.ndarray, p_mat: np.ndarray
-) -> Tuple[List[dict], float]:
-    """Test all 1,378 pairs of the 53 HGDP populations on thinned autosomal SNPs."""
-    n_snps = len(g_vec)
-    if n_snps < 100:
-        return [], 0.0
-
-    g0 = (g_vec == 0).astype(np.float32)
-    g1 = (g_vec == 1).astype(np.float32)
-    g2 = (g_vec == 2).astype(np.float32)
-
-    # Single-pop baseline on the same thinned SNP panel
-    pc = np.clip(p_mat, 0.005, 0.995)
-    log_p = np.log(pc)
-    log_1mp = np.log(1.0 - pc)
-    single_ll = (
-        (g2[:, None] * (2.0 * log_p)).sum(axis=0)
-        + (g1[:, None] * (np.log(2.0) + log_p + log_1mp)).sum(axis=0)
-        + (g0[:, None] * (2.0 * log_1mp)).sum(axis=0)
-    ) / n_snps
-    best_single = float(single_ll.max())
-
-    # Coarse grid across all 1,378 pairs (vectorized per i)
-    coarse_weights = (0.15, 0.30, 0.45, 0.50, 0.55, 0.70, 0.85)
-    pair_scores: List[Tuple[float, int, int, float]] = []
-
-    log2 = np.float32(np.log(2.0))
-    for i in range(52):
-        pi = p_mat[:, i : i + 1]   # (N, 1)
-        pj = p_mat[:, i + 1 :]     # (N, 52 - i)
-        best_ll_row = np.full(52 - i, -1e9, dtype=np.float64)
-        best_w_row = np.full(52 - i, 0.5, dtype=np.float64)
-
-        for w in coarse_weights:
-            w32 = np.float32(w)
-            pmix = np.clip(w32 * pi + (np.float32(1.0) - w32) * pj, 0.005, 0.995)
-            lp = np.log(pmix)
-            l1p = np.log(np.float32(1.0) - pmix)
-            ll = (
-                (g2[:, None] * (2.0 * lp)).sum(axis=0, dtype=np.float64)
-                + (g1[:, None] * (log2 + lp + l1p)).sum(axis=0, dtype=np.float64)
-                + (g0[:, None] * (2.0 * l1p)).sum(axis=0, dtype=np.float64)
-            ) / n_snps
-            better = ll > best_ll_row
-            best_ll_row[better] = ll[better]
-            best_w_row[better] = w
-
-        for offset in range(52 - i):
-            j = i + 1 + offset
-            pair_scores.append((float(best_ll_row[offset]), i, j, float(best_w_row[offset])))
-
-    pair_scores.sort(key=lambda x: -x[0])
-
-    # Fine-grid refinement (5% increments) on top 30 pairs
-    fine_weights = [round(0.05 * k, 2) for k in range(1, 20)]
-    refined: List[dict] = []
-    for _, i, j, _ in pair_scores[:30]:
-        pi = p_mat[:, i]
-        pj = p_mat[:, j]
-        best_ll = -1e9
-        best_w = 0.5
-        for w in fine_weights:
-            pmix = np.clip(w * pi + (1.0 - w) * pj, 0.005, 0.995)
-            lp = np.log(pmix)
-            l1p = np.log(1.0 - pmix)
-            ll = float(
-                (
-                    g2 * (2.0 * lp)
-                    + g1 * (log2 + lp + l1p)
-                    + g0 * (2.0 * l1p)
-                ).sum(dtype=np.float64)
-                / n_snps
-            )
-            if ll > best_ll:
-                best_ll = ll
-                best_w = w
-        # Put the larger component first
-        if best_w >= 0.5:
-            p1, w1, p2, w2 = POP_NAMES[i], best_w, POP_NAMES[j], 1.0 - best_w
-        else:
-            p1, w1, p2, w2 = POP_NAMES[j], 1.0 - best_w, POP_NAMES[i], best_w
-        refined.append(
-            {
-                "pop1": p1,
-                "pop1_pretty": PRETTY_NAME.get(p1, p1),
-                "pop1_region": REGION_MAP[p1],
-                "w1_pct": round(w1 * 100.0, 1),
-                "pop2": p2,
-                "pop2_pretty": PRETTY_NAME.get(p2, p2),
-                "pop2_region": REGION_MAP[p2],
-                "w2_pct": round(w2 * 100.0, 1),
-                "mean_ll": round(best_ll, 6),
-                "delta_vs_single": round(best_ll - best_single, 6),
-            }
-        )
-
-    refined.sort(key=lambda x: -x["mean_ll"])
-    return refined[:15], best_single
-
-
-def analyze_ancestry(genome: RawGenome, hgdp_path: Path) -> AncestryResults:
-    """Run 53-pop closeness, heterozygosity, 2-way oracle, and chromosome painting HMM."""
-    sum_sq_diff = np.zeros(53, dtype=np.float64)
-    sum_ll = np.zeros(53, dtype=np.float64)
-    pop_exp_het = np.zeros(53, dtype=np.float64)
-    user_het_count = 0
-    n_used = 0
     n_flipped = 0
 
-    # Collect thinned autosomal SNPs for 2-way oracle (1 per 150 kb window, max variance)
-    oracle_g: List[int] = []
-    oracle_p: List[np.ndarray] = []
-    last_oracle_chrom = ""
-    last_oracle_pos = -10**9
-    last_oracle_var = -1.0
-
-    # Collect per-chromosome SNPs for chromosome painting (1 per 55 kb window)
-    paint_by_chr: Dict[str, List[Tuple[int, int, np.ndarray]]] = {str(i): [] for i in range(1, 23)}
-    paint_by_chr["X"] = []
-    last_paint_pos: Dict[str, int] = {k: -10**9 for k in paint_by_chr}
-
-    is_male = genome.genetic_sex.startswith("XY")
-
-    with gzip.open(hgdp_path, "rt", encoding="utf-8") as f:
+    with gzip.open(refs.hgdp_gz_path, "rt", encoding="utf-8") as f:
         for line in f:
             p = line.rstrip("\n").split("\t")
             if len(p) < 8:
                 continue
             rsid = p[4]
-            rec = genome.snps.get(rsid)
+            rec = all_snps.get(rsid)
             if rec is None:
                 continue
-            chrom, pos, a1, a2 = rec
+
+            hgdp_chr = p[1]
+            is_auto = hgdp_chr in AUTOSOME_CHROMS
+            is_x = hgdp_chr == "chrX"
+            if not (is_auto or is_x):
+                continue
+
             anc, der = p[5], p[6]
             if (anc, der) in PALINDROMES or anc not in COMP or der not in COMP:
                 continue
 
+            _u_chr, _u_pos, a1, a2 = rec
             if a1 in (anc, der) and a2 in (anc, der):
-                g_anc = (1 if a1 == anc else 0) + (1 if a2 == anc else 0)
+                target_anc = anc
             elif a1 in (COMP[anc], COMP[der]) and a2 in (COMP[anc], COMP[der]):
-                c_anc = COMP[anc]
-                g_anc = (1 if a1 == c_anc else 0) + (1 if a2 == c_anc else 0)
-                n_flipped += 1
+                target_anc = COMP[anc]
+                if is_auto:
+                    n_flipped += 1
             else:
                 continue
 
-            freqs = np.fromstring(p[7].rstrip(","), sep=",", dtype=np.float64)
+            freqs = np.fromstring(p[7].rstrip(","), sep=",", dtype=np.float32)
             if freqs.shape[0] != 53:
                 continue
 
-            if chrom.isdigit() and 1 <= int(chrom) <= 22:
-                fc = np.clip(freqs, 0.005, 0.995)
-                g_dos = g_anc * 0.5
-                sum_sq_diff += (g_dos - freqs) ** 2
-                if g_anc == 0:
-                    sum_ll += 2.0 * np.log(1.0 - fc)
-                elif g_anc == 1:
-                    sum_ll += np.log(2.0 * fc * (1.0 - fc))
-                else:
-                    sum_ll += 2.0 * np.log(fc)
-
-                if a1 != a2:
-                    user_het_count += 1
-                pop_exp_het += 2.0 * freqs * (1.0 - freqs)
-                n_used += 1
-
-                # Thin for 2-way oracle (keep highest-variance SNP per 150 kb window)
-                fvar = float(np.var(freqs))
-                if chrom != last_oracle_chrom or (pos - last_oracle_pos) >= 150_000:
-                    oracle_g.append(g_anc)
-                    oracle_p.append(freqs.astype(np.float32))
-                    last_oracle_chrom = chrom
-                    last_oracle_pos = pos
-                    last_oracle_var = fvar
-                elif fvar > last_oracle_var:
-                    oracle_g[-1] = g_anc
-                    oracle_p[-1] = freqs.astype(np.float32)
-                    last_oracle_pos = pos
-                    last_oracle_var = fvar
-
-                # Thin for chromosome painting (60 kb)
-                if pos - last_paint_pos[chrom] >= 60_000:
-                    paint_by_chr[chrom].append((pos, g_anc, freqs.astype(np.float32)))
-                    last_paint_pos[chrom] = pos
-
-            elif chrom == "X":
-                # Non-PAR region on GRCh37
-                if 2_700_000 <= pos <= 154_900_000:
-                    if is_male and a1 != a2:
+            pos_hg19 = int(p[3])
+            if is_auto:
+                g_anc = (1 if a1 == target_anc else 0) + (1 if a2 == target_anc else 0)
+                auto_chrom_l.append(AUTOSOME_CHROMS[hgdp_chr])
+                auto_pos_l.append(pos_hg19)
+                auto_g_l.append(g_anc)
+                auto_f_l.append(freqs)
+            else:
+                if pos_hg19 < 2_700_000 or pos_hg19 > 154_900_000 or (88_400_000 <= pos_hg19 <= 93_100_000):
+                    continue
+                if is_male:
+                    if a1 != a2:
                         continue
-                    g_x = (1 if g_anc == 2 else 0) if is_male else g_anc
-                    if pos - last_paint_pos["X"] >= 60_000:
-                        paint_by_chr["X"].append((pos, g_x, freqs.astype(np.float32)))
-                        last_paint_pos["X"] = pos
+                    g_x = 1 if a1 == target_anc else 0
+                else:
+                    g_x = (1 if a1 == target_anc else 0) + (1 if a2 == target_anc else 0)
+                x_pos_l.append(pos_hg19)
+                x_g_l.append(g_x)
+                x_f_l.append(freqs)
 
-    if n_used == 0:
-        raise ValueError("No overlapping autosomal SNPs matched the HGDP reference panel.")
-
-    rms_dist = np.sqrt(sum_sq_diff / n_used)
-    mean_ll = sum_ll / n_used
-    ll_min, ll_max = float(mean_ll.min()), float(mean_ll.max())
-    closeness_pct = (
-        100.0 * (mean_ll - ll_min) / (ll_max - ll_min)
-        if ll_max > ll_min
-        else np.zeros(53, dtype=np.float64)
-    )
-
-    pop_results: List[dict] = []
-    for i, name in enumerate(POP_NAMES):
-        lat, lon = get_pop_coords(name)
-        pop_results.append(
-            {
-                "pop": name,
-                "pretty": PRETTY_NAME.get(name, name),
-                "region": REGION_MAP[name],
-                "lat": lat,
-                "lon": lon,
-                "mean_ll": round(float(mean_ll[i]), 6),
-                "rms_dist": round(float(rms_dist[i]), 6),
-                "closeness_score": round(float(closeness_pct[i]), 2),
-            }
+    if len(auto_g_l) < 1_000:
+        raise ValueError(
+            f"Only {len(auto_g_l)} autosomal SNPs overlapped with HGDP (expected >50,000 for standard microarrays)."
         )
-    pop_results.sort(key=lambda x: -x["mean_ll"])
 
-    # Heterozygosity summary
-    user_het_pct = 100.0 * user_het_count / n_used
-    pop_het_pct = 100.0 * pop_exp_het / n_used
-    het_entries = [
-        {"pop": POP_NAMES[i], "pretty": PRETTY_NAME.get(POP_NAMES[i], POP_NAMES[i]), "region": REGION_MAP[POP_NAMES[i]], "het_pct": round(float(pop_het_pct[i]), 3)}
-        for i in range(53)
-    ]
-    het_entries.append({"pop": "YOU (observed)", "pretty": "YOU (observed)", "region": "You", "het_pct": round(float(user_het_pct), 3)})
-    het_entries.sort(key=lambda x: -x["het_pct"])
-    user_het_rank = next(idx + 1 for idx, e in enumerate(het_entries) if e["pop"] == "YOU (observed)")
-
-    # 2-way ancestry oracle
-    g_arr = np.array(oracle_g, dtype=np.int8)
-    p_mat = np.vstack(oracle_p) if oracle_p else np.zeros((0, 53), dtype=np.float32)
-    two_way_top, best_single_ll = _compute_two_way_oracle(g_arr, p_mat)
-
-    # Generalized continental chromosome painting HMM
-    painting = _run_chromosome_painting(paint_by_chr, pop_results, two_way_top, is_male)
-
-    return AncestryResults(
-        n_snps=n_used,
+    return HGDPMatchedData(
+        pop_names=refs.pop_names,
+        pop_coords=refs.pop_coords,
+        n_auto_snps=len(auto_g_l),
         n_flipped=n_flipped,
-        pop_results=pop_results,
-        two_way_top=two_way_top,
-        best_single_ll=round(best_single_ll, 6),
-        user_het_pct=round(float(user_het_pct), 2),
-        user_het_rank=user_het_rank,
-        het_entries=het_entries,
-        painting=painting,
+        auto_chrom=np.asarray(auto_chrom_l, dtype=np.uint8),
+        auto_pos=np.asarray(auto_pos_l, dtype=np.int32),
+        auto_g_anc=np.asarray(auto_g_l, dtype=np.uint8),
+        auto_freqs=np.vstack(auto_f_l),
+        x_pos=np.asarray(x_pos_l, dtype=np.int32) if x_pos_l else np.empty(0, dtype=np.int32),
+        x_g_anc=np.asarray(x_g_l, dtype=np.uint8) if x_g_l else np.empty(0, dtype=np.uint8),
+        x_freqs=np.vstack(x_f_l) if x_f_l else np.empty((0, 53), dtype=np.float32),
     )
 
 
-def _run_chromosome_painting(
-    paint_by_chr: Dict[str, List[Tuple[int, int, np.ndarray]]],
-    pop_results: List[dict],
-    two_way_top: List[dict],
-    is_male: bool,
-) -> dict:
-    """Paint Chromosomes 1-22 + X using the top 2 distinct HGDP macro-regions for this genome."""
-    # Choose Region A and Region B dynamically from the best 2-way mixture
-    reg_a = pop_results[0]["region"]
-    reg_b = None
-    prior_a = 0.65
+def _fit_simplex_mle(
+    pool_freqs: np.ndarray,
+    g_anc: np.ndarray,
+    chroms: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Fit constrained diploid log-likelihood mixture weights on the simplex + chr block-jackknife SE."""
+    k = pool_freqs.shape[1]
+    n = len(g_anc)
+    m0 = g_anc == 0
+    m1 = g_anc == 1
+    m2 = g_anc == 2
 
-    if two_way_top:
-        top = two_way_top[0]
-        if top["pop1_region"] != top["pop2_region"]:
-            reg_a = top["pop1_region"]
-            reg_b = top["pop2_region"]
-            prior_a = float(np.clip(top["w1_pct"] / 100.0, 0.20, 0.85))
-        else:
-            reg_a = top["pop1_region"]
-            for cand in two_way_top[1:]:
-                if cand["pop1_region"] != cand["pop2_region"]:
-                    reg_b = cand["pop2_region"] if cand["pop1_region"] == reg_a else cand["pop1_region"]
-                    prior_a = 0.80
-                    break
+    y = 0.5 * g_anc.astype(np.float64)
+    F64 = pool_freqs.astype(np.float64)
+    gram = F64.T @ F64 + 1e-3 * np.eye(k)
+    w_init = np.clip(np.linalg.solve(gram, F64.T @ y), 0.01, None)
+    w_init /= w_init.sum()
 
-    if reg_b is None:
-        # Fallback: pick the next-closest distinct macro-region
-        for r in pop_results:
-            if r["region"] != reg_a:
-                reg_b = r["region"]
-                prior_a = 0.85
-                break
-    if reg_b is None:
-        reg_b = "Central & South Asia" if reg_a != "Central & South Asia" else "Europe"
+    def neg_mean_ll(w: np.ndarray) -> float:
+        p = np.clip(F64 @ w, 0.005, 0.995)
+        ll = (
+            2.0 * np.log(1.0 - p[m0]).sum()
+            + np.log(2.0 * p[m1] * (1.0 - p[m1])).sum()
+            + 2.0 * np.log(p[m2]).sum()
+        )
+        return -float(ll / n)
 
-    idx_a = [i for i, n in enumerate(POP_NAMES) if REGION_MAP[n] == reg_a]
-    idx_b = [i for i, n in enumerate(POP_NAMES) if REGION_MAP[n] == reg_b]
+    opt = minimize(
+        neg_mean_ll,
+        w_init,
+        method="SLSQP",
+        bounds=[(0.0, 1.0)] * k,
+        constraints=[{"type": "eq", "fun": lambda w: float(np.sum(w) - 1.0)}],
+        options={"ftol": 1e-8, "maxiter": 200},
+    )
+    w_hat = np.clip(opt.x if opt.success else w_init, 0.0, 1.0)
+    w_hat /= w_hat.sum()
 
-    # Build AIM rows per chromosome (|p_A - p_B| >= 0.08)
-    aims_by_chr: Dict[str, List[Tuple[int, int, float, float]]] = {}
-    for c, rows in paint_by_chr.items():
-        rows_sorted = sorted(rows, key=lambda x: x[0])
-        kept: List[Tuple[int, int, float, float]] = []
-        for pos, g, freqs in rows_sorted:
-            fa = float(freqs[idx_a].mean())
-            fb = float(freqs[idx_b].mean())
-            if abs(fa - fb) >= 0.08:
-                kept.append((pos, g, fa, fb))
-        aims_by_chr[c] = kept
+    g_all = F64.T @ F64
+    b_all = F64.T @ y
+    jk_weights = []
+    for c_drop in range(1, 23):
+        mask_c = chroms == c_drop
+        if not np.any(mask_c):
+            continue
+        Fc = F64[mask_c]
+        yc = y[mask_c]
+        g_sub = g_all - (Fc.T @ Fc) + 1e-3 * np.eye(k)
+        b_sub = b_all - (Fc.T @ yc)
+        wk = np.clip(np.linalg.solve(g_sub, b_sub), 0.0, None)
+        if wk.sum() > 0:
+            jk_weights.append(wk / wk.sum())
 
-    rate_g = 4.0
-    all_tracts: Dict[str, List[Tuple[float, float, int]]] = {}
-    tot_bp = {0: 0.0, 1: 0.0, 2: 0.0}
-    n_auto = 0
-
-    for i in range(1, 23):
-        c = str(i)
-        n_auto += len(aims_by_chr[c])
-        pos, states = _run_diploid_hmm(aims_by_chr[c], rate_g=rate_g, p_a=prior_a)
-        tracts = _extract_tracts(pos, states)
-        all_tracts[c] = tracts
-        for p1, p2, st in tracts:
-            tot_bp[st] += max(0.0, p2 - p1)
-
-    n_x = len(aims_by_chr["X"])
-    if is_male:
-        xpos, xstates = _run_haploid_hmm(aims_by_chr["X"], rate_g=rate_g, p_a=prior_a)
-        xtracts = _extract_tracts(xpos, xstates)
-        x_bp = {0: 0.0, 1: 0.0}
-        for p1, p2, st in xtracts:
-            x_bp[st] += max(0.0, p2 - p1)
-        x_tot = x_bp[0] + x_bp[1]
-        x_a_pct = (100.0 * x_bp[0] / x_tot) if x_tot > 0 else 0.0
+    if len(jk_weights) >= 10:
+        jk_arr = np.vstack(jk_weights)
+        m_jk = len(jk_arr)
+        se = np.sqrt(((m_jk - 1) / m_jk) * np.sum((jk_arr - jk_arr.mean(axis=0)) ** 2, axis=0))
     else:
-        xpos, xstates = _run_diploid_hmm(aims_by_chr["X"], rate_g=rate_g, p_a=prior_a)
-        xtracts = _extract_tracts(xpos, xstates)
-        x_bp = {0: 0.0, 1: 0.0, 2: 0.0}
-        for p1, p2, st in xtracts:
-            x_bp[st] += max(0.0, p2 - p1)
-        x_tot = x_bp[0] + x_bp[1] + x_bp[2]
-        x_a_pct = (100.0 * (x_bp[0] + 0.5 * x_bp[1]) / x_tot) if x_tot > 0 else 0.0
+        se = np.full(k, 0.015)
 
-    all_tracts["X"] = xtracts
+    return w_hat, se
 
-    auto_tot = sum(tot_bp.values())
-    aa_pct = (100.0 * tot_bp[0] / auto_tot) if auto_tot > 0 else 0.0
-    ab_pct = (100.0 * tot_bp[1] / auto_tot) if auto_tot > 0 else 0.0
-    bb_pct = (100.0 * tot_bp[2] / auto_tot) if auto_tot > 0 else 0.0
 
-    return {
-        "region_a": reg_a,
-        "region_b": reg_b,
-        "is_male_haploid_x": is_male,
-        "n_auto_aims": n_auto,
-        "n_x_aims": n_x,
-        "rate_g": rate_g,
-        "aa_pct": round(aa_pct, 1),
-        "ab_pct": round(ab_pct, 1),
-        "bb_pct": round(bb_pct, 1),
-        "total_a_pct": round(aa_pct + 0.5 * ab_pct, 1),
-        "total_b_pct": round(bb_pct + 0.5 * ab_pct, 1),
-        "x_a_pct": round(x_a_pct, 1),
-        "x_b_pct": round(100.0 - x_a_pct, 1),
-        "tracts": all_tracts,
+def analyze_ancestry(dna: ParsedDNA, refs: ReferenceBundle) -> tuple[HGDPMatchedData, AncestryResults]:
+    """Run all global HGDP closeness, 1,378-pair 2-way mixture, regional MLE, and heterozygosity analyses."""
+    matched = match_hgdp_snps(dna, refs)
+    n = matched.n_auto_snps
+    pop_names = matched.pop_names
+    F = matched.auto_freqs
+    g = matched.auto_g_anc
+
+    m0 = g == 0
+    m1 = g == 1
+    m2 = g == 2
+
+    Fc = np.clip(F, 0.005, 0.995).astype(np.float64)
+    sum_ll = (
+        2.0 * np.log(1.0 - Fc[m0]).sum(axis=0)
+        + np.log(2.0 * Fc[m1] * (1.0 - Fc[m1])).sum(axis=0)
+        + 2.0 * np.log(Fc[m2]).sum(axis=0)
+    )
+    mean_ll = sum_ll / n
+
+    y = (0.5 * g).astype(np.float64)
+    F64 = F.astype(np.float64)
+    gram = F64.T @ F64
+    b_vec = F64.T @ y
+    y_norm_sq = float(y @ y)
+    diag_g = np.diag(gram)
+
+    sum_sq_single = np.maximum(y_norm_sq - 2.0 * b_vec + diag_g, 0.0)
+    rms_single = np.sqrt(sum_sq_single / n)
+
+    ll_min, ll_max = float(mean_ll.min()), float(mean_ll.max())
+    span_ll = max(ll_max - ll_min, 1e-12)
+    closeness_pct = 100.0 * (mean_ll - ll_min) / span_ll
+
+    order_single = np.argsort(-mean_ll)
+    closeness_53: list[PopulationCloseness] = []
+    for rank_idx, pop_i in enumerate(order_single, 1):
+        pname = pop_names[int(pop_i)]
+        lat, lon = TRUE_COORDS.get(pname, refs.pop_coords.get(pname, (0.0, 0.0)))
+        closeness_53.append(
+            PopulationCloseness(
+                rank=rank_idx,
+                pop=pname,
+                pretty_name=PRETTY_NAME.get(pname, pname),
+                region=REGION_MAP[pname],
+                lat=lat,
+                lon=lon,
+                mean_ll=round(float(mean_ll[pop_i]), 6),
+                rms_dist=round(float(rms_single[pop_i]), 6),
+                closeness_score=round(float(closeness_pct[pop_i]), 2),
+            )
+        )
+
+    best_single_total_ll = float(sum_ll[order_single[0]])
+
+    ls_candidates: list[tuple[float, int, int, float]] = []
+    for i in range(53):
+        for j in range(i + 1, 53):
+            denom = diag_g[i] - 2.0 * gram[i, j] + diag_g[j]
+            if denom <= 1e-9:
+                alpha = 0.5
+            else:
+                num = (b_vec[i] - b_vec[j]) - (gram[i, j] - diag_g[j])
+                alpha = float(np.clip(num / denom, 0.0, 1.0))
+            ssq = (
+                sum_sq_single[j]
+                - 2.0 * alpha * ((b_vec[i] - b_vec[j]) - (gram[i, j] - diag_g[j]))
+                + (alpha ** 2) * denom
+            )
+            rms_ij = float(np.sqrt(max(ssq, 0.0) / n))
+            ls_candidates.append((rms_ij, i, j, alpha))
+
+    ls_candidates.sort(key=lambda t: t[0])
+
+    to_refine: dict[tuple[int, int], float] = {}
+    for rms_ij, i, j, _ in ls_candidates[:30]:
+        to_refine[(i, j)] = rms_ij
+    cross_added = 0
+    for rms_ij, i, j, _ in ls_candidates:
+        if REGION_MAP[pop_names[i]] != REGION_MAP[pop_names[j]]:
+            to_refine[(i, j)] = rms_ij
+            cross_added += 1
+            if cross_added >= 25:
+                break
+
+    refined_fits: list[PairMixtureFit] = []
+    for (i, j), rms_ij in to_refine.items():
+        fi = F[:, i].astype(np.float64)
+        fj = F[:, j].astype(np.float64)
+        df = fi - fj
+
+        def pair_neg_ll(a: float) -> float:
+            p = np.clip(fj + a * df, 0.005, 0.995)
+            ll = (
+                2.0 * np.log(1.0 - p[m0]).sum()
+                + np.log(2.0 * p[m1] * (1.0 - p[m1])).sum()
+                + 2.0 * np.log(p[m2]).sum()
+            )
+            return -float(ll)
+
+        res = minimize_scalar(pair_neg_ll, bounds=(0.0, 1.0), method="bounded", options={"xatol": 1e-4})
+        a_opt = float(res.x)
+        tot_ll_pair = -float(res.fun)
+        delta_ll = tot_ll_pair - best_single_total_ll
+
+        if a_opt >= 0.5:
+            p1, p2, w1, w2 = pop_names[i], pop_names[j], 100.0 * a_opt, 100.0 * (1.0 - a_opt)
+        else:
+            p1, p2, w1, w2 = pop_names[j], pop_names[i], 100.0 * (1.0 - a_opt), 100.0 * a_opt
+
+        refined_fits.append(
+            PairMixtureFit(
+                rank=0,
+                pop1=p1,
+                pop2=p2,
+                pretty1=PRETTY_NAME.get(p1, p1),
+                pretty2=PRETTY_NAME.get(p2, p2),
+                region1=REGION_MAP[p1],
+                region2=REGION_MAP[p2],
+                weight1_pct=round(w1, 1),
+                weight2_pct=round(w2, 1),
+                mean_ll=round(tot_ll_pair / n, 6),
+                rms_dist=round(rms_ij, 6),
+                delta_ll_vs_best_single=round(delta_ll, 1),
+            )
+        )
+
+    refined_fits.sort(key=lambda x: -x.mean_ll)
+    for idx, fit in enumerate(refined_fits, 1):
+        fit.rank = idx
+
+    top_2way = refined_fits[:15]
+    top_cross = [f for f in refined_fits if f.region1 != f.region2][:10]
+    for idx, fit in enumerate(top_cross, 1):
+        top_cross[idx - 1] = dataclasses.replace(fit, rank=idx)
+
+    reg_cols = []
+    for reg in REGION_ORDER:
+        idxs = [i for i, pn in enumerate(pop_names) if REGION_MAP[pn] == reg]
+        reg_cols.append(F[:, idxs].mean(axis=1))
+    reg_pool = np.column_stack(reg_cols)
+    reg_w, reg_se = _fit_simplex_mle(reg_pool, g, matched.auto_chrom)
+
+    region_proportions_pct = {REGION_ORDER[k]: round(100.0 * float(reg_w[k]), 1) for k in range(len(REGION_ORDER))}
+    region_ci_95_pct = {
+        REGION_ORDER[k]: (
+            round(max(0.0, 100.0 * float(reg_w[k] - 1.96 * reg_se[k])), 1),
+            round(min(100.0, 100.0 * float(reg_w[k] + 1.96 * reg_se[k])), 1),
+        )
+        for k in range(len(REGION_ORDER))
     }
+
+    cont_cols = []
+    for c_code in CONTINENT_ORDER:
+        idxs = [pop_names.index(p) for p in CONTINENT_POPS[c_code] if p in pop_names]
+        cont_cols.append(F[:, idxs].mean(axis=1))
+    cont_pool = np.column_stack(cont_cols)
+    cont_w, _ = _fit_simplex_mle(cont_pool, g, matched.auto_chrom)
+    continent_priors = {CONTINENT_ORDER[k]: round(float(cont_w[k]), 4) for k in range(len(CONTINENT_ORDER))}
+
+    best_pair = top_2way[0]
+    best_single = closeness_53[0]
+    is_admixed_midpoint = (
+        best_pair.delta_ll_vs_best_single >= 150.0
+        and best_pair.weight2_pct >= 10.0
+        and best_pair.region1 != best_pair.region2
+    )
+    if is_admixed_midpoint:
+        midpoint_explanation = (
+            f"Your best 2-way mixture ({best_pair.weight1_pct:.0f}% {best_pair.pretty1} + "
+            f"{best_pair.weight2_pct:.0f}% {best_pair.pretty2}) improves total diploid log-likelihood by "
+            f"+{best_pair.delta_ll_vs_best_single:,.0f} units over every single HGDP population "
+            f"(including #1 single-group {best_single.pretty_name}). In single-population rankings, "
+            f"populations geographically intermediate between {best_pair.region1} and {best_pair.region2} "
+            f"score artificially high because a mixed genome sits near their allele-frequency midpoint."
+        )
+    else:
+        midpoint_explanation = (
+            f"Your genome clusters tightly around {best_single.region} references "
+            f"(closest single HGDP group: {best_single.pretty_name}; best 2-way refinement: "
+            f"{best_pair.weight1_pct:.0f}% {best_pair.pretty1} + {best_pair.weight2_pct:.0f}% {best_pair.pretty2}, "
+            f"ΔLL = {best_pair.delta_ll_vs_best_single:+,.0f})."
+        )
+
+    user_het_pct = round(100.0 * float(np.mean(m1)), 3)
+    pop_het_pct = 100.0 * np.mean(2.0 * F64 * (1.0 - F64), axis=0)
+
+    het_raw: list[tuple[str, str, str, float, bool]] = [
+        ("YOU (observed)", "YOU (observed)", "You", user_het_pct, True)
+    ]
+    for i, pname in enumerate(pop_names):
+        het_raw.append((pname, PRETTY_NAME.get(pname, pname), REGION_MAP[pname], round(float(pop_het_pct[i]), 3), False))
+
+    het_raw.sort(key=lambda t: -t[3])
+    heterozygosity_all: list[HeterozygosityEntry] = []
+    user_het_rank = 1
+    for rk, (pop, pretty, reg, hp, is_u) in enumerate(het_raw, 1):
+        if is_u:
+            user_het_rank = rk
+        heterozygosity_all.append(HeterozygosityEntry(rk, pop, pretty, reg, hp, is_u))
+
+    return matched, AncestryResults(
+        n_snps=n,
+        n_flipped=matched.n_flipped,
+        closeness_53=closeness_53,
+        top_2way_pairs=top_2way,
+        top_cross_region_pairs=top_cross,
+        is_admixed_midpoint=is_admixed_midpoint,
+        midpoint_explanation=midpoint_explanation,
+        region_proportions_pct=region_proportions_pct,
+        region_ci_95_pct=region_ci_95_pct,
+        continent_priors=continent_priors,
+        user_het_pct=user_het_pct,
+        user_het_rank=user_het_rank,
+        heterozygosity_all=heterozygosity_all,
+    )

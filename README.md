@@ -1,88 +1,197 @@
 # GeneAtlas
 
-**Own your DNA analysis — 100% local, open-source, cartographic ancestry, chromosome painting, lineages & non-medical traits. Zero cloud uploads.**
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2E7D32)](LICENSE)
+[![Privacy: 100% Local](https://img.shields.io/badge/privacy-100%25%20local%20%C2%B7%20zero%20uploads-E1A33B)](#privacy-guarantee)
+[![Report: Self-Contained HTML](https://img.shields.io/badge/output-offline%20HTML%20%2B%20Cartopy%20maps-5989B8)](#what-geneatlas-produces)
 
-Most consumer DNA websites lock your genome behind paywalls, give vague continental percentages, and store your raw genetic data on corporate servers. **GeneAtlas** runs entirely on your own computer against public academic reference datasets (Stanford/CEPH HGDP 53 global populations, ISOGG Y-DNA phylogeny, and peer-reviewed GWAS catalogs) and builds a single, portable, self-contained HTML report with publication-grade **Cartopy + Natural Earth** maps.
+**Own your DNA analysis — 100% local, open-source cartographic ancestry, chromosome painting, ancient-DNA streams, parental lineages & non-medical traits. Zero cloud uploads.**
+
+Most consumer DNA websites lock your genome behind recurring paywalls, give opaque continental percentages, and retain your raw genetic data on corporate servers. **GeneAtlas** runs entirely on your own computer against peer-reviewed academic reference datasets (Stanford/CEPH **HGDP** 53 global populations, **ISOGG** Y-DNA phylogeny, the **Allen Ancient DNA Resource (AADR)**, and published GWAS catalogs) to generate a single, portable, self-contained **HTML report** with publication-grade **Cartopy + Natural Earth** maps.
 
 ---
 
 ## Privacy Guarantee
 
-- **Your DNA file never leaves your computer.** All genotype parsing, statistical modeling, map rendering, and HTML generation run 100% locally in Python.
-- On the very first run, GeneAtlas downloads **public, non-personal academic reference files** into `~/.geneatlas_cache/` (the UCSC HGDP 53-population allele frequency table ~55 MB, the ISOGG Y-DNA tree <1 MB, and Natural Earth base map shapefiles). After that, it works completely offline.
-- The generated HTML report embeds all maps and charts as offline images with **zero external scripts, trackers, or network requests**.
+- **Your DNA file never leaves your computer.** All genotype parsing, maximum-likelihood modeling, Hidden Markov Model chromosome painting, map rendering, and HTML generation run 100% locally in Python.
+- On the very first run, GeneAtlas caches **public, non-personal academic reference files** in `~/.geneatlas_cache/` over `certifi`-verified HTTPS:
+  - UCSC HGDP 53-population allele frequency table (`hgdpGeo.txt.gz`, ~55 MB) + `hgdpClick.c`
+  - ISOGG Y-DNA phylogeny & SNP tables from `23andMe/yhaplo` (<1 MB)
+  - Natural Earth 1:50m & 1:10m public-domain cartographic boundaries
+  After the initial cache, GeneAtlas runs **completely offline**.
+- The generated `.html` report embeds every map and chart as base64 PNGs with **zero external scripts, fonts, trackers, or network requests**.
+
+---
+
+## Quickstart
+
+### 1. Install
+Requires **Python 3.10 or newer**:
+
+```bash
+git clone https://github.com/HRRZMDev/GeneAtlas.git
+cd GeneAtlas
+pip install -e .
+```
+
+*(Alternatively, install dependencies with `pip install -r requirements.txt` and invoke `python -m geneatlas ...`)*
+
+### 2. Generate Your Offline DNA Report
+
+```bash
+geneatlas path/to/your_raw_dna_file.txt --out my_geneatlas_report.html
+```
+
+Open `my_geneatlas_report.html` in any browser — click any map or chart to open the full-screen zoom lightbox.
+
+**Supported raw DNA formats (auto-detected, `.txt` / `.csv` / `.gz` / `.zip`):**
+- **AncestryDNA** (5-column tab-separated `.txt` or `.zip`)
+- **23andMe** (4-column tab-separated `.txt` or `.zip`)
+- **MyHeritage** (comma-separated `.csv` or `.zip`)
+- **FamilyTreeDNA (FTDNA)** (Build 37 Family Finder `.csv` / `.csv.gz` / `.zip`)
 
 ---
 
 ## What GeneAtlas Produces
 
-1. **Global Genetic Closeness Map & Ranked Chart (53 World Ethnicities)** — Computes your exact diploid allele-frequency likelihood across ~300,000+ unambiguous autosomal SNPs against all 53 HGDP populations and renders an Equal Earth world map + full ranked bar chart.
-2. **2-Way Ancestry Mixture Oracle (1,378 Population Pairs)** — Tests every pair of the 53 HGDP ethnicities to identify your best-fitting 2-way mixtures and explains single-population "midpoint" effects.
-3. **Chromosome Painting (Chromosomes 1–22 + X)** — Runs a local-ancestry Hidden Markov Model (HMM) across your chromosomes to visualize continental ancestry tracts (and for XY males, separately inspects the 100% maternal X chromosome).
-4. **Paternal Y-DNA Deep Sub-Branch Analysis** — Automatically detects genetic sex; for males, checks all called Y-SNPs against the ISOGG tree to identify your haplogroup and rule out tested sibling sub-branches.
-5. **Non-Medical Phenotypical & Sensory Traits** — Pigmentation (HIrisPlex-S core), ABO blood group, adult lactase persistence, bitter/PTC tasting (`TAS2R38`), floral/violet scent (`OR5A1`), asparagus odor (`OR2M7`), photic sneeze reflex ("ACHOO"), caffeine metabolism (`CYP1A2`), muscle fiber type (`ACTN3`), earwax (`ABCC11`), and more — each labeled with honest scientific confidence.
-6. **Archaic (Neanderthal & Denisovan) Tag Variants & Evolutionary Sweeps** — Checks peer-reviewed archaic introgression markers (`BNC2`, `TLR1–6–10`, `OAS1`, `STAT2`, `3p21.31`, `EPAS1`) and famous positive-selection sweeps (`FADS1/FADS2`, `TRPM8`, `KITLG`, `LCT`, `SLC24A5`, `SLC45A2`).
-7. **Genome-Wide Genetic Diversity (Heterozygosity)** — Compares your observed heterozygosity across ~300k+ SNPs against all 53 HGDP global populations.
-8. **Interactive Offline HTML Report** — Clean editorial layout with a 2-column Table of Contents and click-to-zoom lightbox on every map and chart.
+| Section | Analysis & Visualization |
+| :--- | :--- |
+| **1. Chip QC & Relatedness** | Auto-detects vendor format, build, SNP call rate, genetic sex (**XY** vs. **XX**), and scans autosomal **Runs of Homozygosity (ROH)** for parental relatedness. |
+| **2. Global Genetic Closeness (53 Ethnicities)** | Exact diploid allele-frequency log-likelihood & RMS distance across ~300,000+ unambiguous non-palindromic SNPs against all 53 HGDP world populations, rendered on an **Equal Earth world map** + **2-column ranked bar chart**. |
+| **3. Regional Affinity & 2-Way Mixture Oracle** | Screens all **1,378 population pairs** (`53 × 52 / 2`) via closed-form Gram least-squares + exact diploid maximum likelihood, auto-explains single-population *"midpoint effects"*, and renders a **dynamic regional Cartopy affinity map** highlighting your top matching countries & admin-1 provinces. |
+| **4. Chromosome Painting & Maternal Chr X** | Dynamic 5-way continental (**EUR / SAS / EAS / AFR / AMR**) forward–backward **Hidden Markov Model (HMM)** karyogram across **Chromosomes 1–22 + X** (haploid 100% maternal X for XY males; diploid X for XX females). |
+| **5. Paternal Y-DNA Deep Sub-Branch Caller** | Traverses all called Y-chromosome SNPs against the authoritative **ISOGG** tree (auto-skipped for XX females), reporting both your confirmed derived path and which downstream sibling sub-branches are **ruled out** vs. **open candidates**. |
+| **6. Ancient DNA Streams *(Optional)*** | Estimates 7 canonical Holocene/Pleistocene streams (**Western Hunter-Gatherer**, **Anatolian Farmer**, **Steppe / Yamnaya**, **Iranian Farmer**, **AASI proxy**, **East Asian**, **Sub-Saharan African**) with a **stacked population comparison chart** + **Cartopy ancient migrations map**. |
+| **7. Non-Medical Phenotypical & Sensory Traits** | Pigmentation (**HIrisPlex-S** core), **ABO blood group**, adult lactase persistence (`MCM6/LCT`), `TAS2R38` bitter taste, `OR5A1` floral/violet β-ionone scent, `OR2M7` asparagus odor, `OR6A2` cilantro, photic sun-sneeze (`ACHOO`), `CYP1A2` caffeine, `ACTN3` muscle fiber, `ABCC11` earwax, `TENM2` sound sensitivity, hair/facial morphology & circadian markers. |
+| **8. Archaic Variants & Selection Sweeps** | Peer-reviewed **Neanderthal & Denisovan** introgression tag SNPs (`BNC2`, `TLR1–6–10`, `OAS1`, `STAT2`, `LZTFL1/3p21.31`, `POU2F3`, `EPAS1`) and textbook **positive-selection sweeps** (`FADS1/2`, `TRPM8`, `KITLG`, `LCT`, `SLC24A5`, `SLC45A2`, `EDAR`, `ACKR1`). |
+| **9. Genome-Wide Heterozygosity** | Compares your observed genome-wide heterozygosity against the expected heterozygosity ($2pq$) of all 53 HGDP global populations. |
 
 ---
 
-## How to Install & Use
+## Deep-History Ancient DNA Modes (`--with-ancient` & `--download-aadr`)
 
-### 1. Prerequisites
-- Python **3.10 or newer** ([python.org](https://www.python.org/downloads/))
+GeneAtlas supports two 100% local ways to enable the 7-stream ancient-DNA decomposition and Holocene migrations map:
 
-### 2. Install GeneAtlas
+### Mode A: Fast Pre-Computed Summary Table (`--with-ancient` / `--ancient-ref`)
+Uses a compact (~15 MB) pre-computed 7-stream allele-frequency table (`aadr_ancient_7way.tsv.gz`, containing zero individual-level genotypes):
+
 ```bash
-git clone https://github.com/<your-username>/GeneAtlas.git
-cd GeneAtlas
-pip install -e .
-```
-*(Or `pip install -r requirements.txt` and run `python -m geneatlas ...`)*
+# Auto-fetch/use cached ~/.geneatlas_cache/aadr_ancient_7way.tsv.gz
+geneatlas your_raw_dna.txt --with-ancient --out my_report.html
 
-### 3. Run on Your Raw DNA File
+# Or point directly to a local .tsv.gz file
+geneatlas your_raw_dna.txt --ancient-ref path/to/aadr_ancient_7way.tsv.gz --out my_report.html
+```
+
+### Mode B: Full Reproducible Local Build from Harvard Dataverse AADR (`--download-aadr`)
+Downloads the public **Allen Ancient DNA Resource (AADR)** archive directly from Harvard Dataverse (`doi:10.7910/DVN/FFIDCW`, Mallick et al. 2024) and compiles `aadr_ancient_7way.tsv.gz` locally on your machine:
+
 ```bash
-geneatlas path/to/your_raw_dna_file.txt --out my_geneatlas_report.html
-```
-Then double-click `my_geneatlas_report.html` to open it in any web browser!
+# One-command build + report generation
+geneatlas your_raw_dna.txt --download-aadr --out my_report.html
 
-**Supported raw DNA formats (auto-detected):**
-- **AncestryDNA** (`.txt` or `.zip` containing `.txt`, 5-column tab-separated)
-- **23andMe** (`.txt` or `.zip`, 4-column tab-separated)
-- **MyHeritage** (`.csv` or `.zip`, comma-separated)
-- **FamilyTreeDNA (FTDNA)** (`.csv` or `.zip`, comma-separated)
+# Or build the compact ancient reference table standalone via scripts/build_ancient_ref.py:
+python scripts/build_ancient_ref.py --download --panel compatibility_HO
+```
+
+*(If neither flag is passed, GeneAtlas runs using the core HGDP + ISOGG references and includes an informational note in Section 6 explaining how to enable ancient-DNA streams.)*
+
+---
+
+## CLI Reference
+
+```text
+usage: geneatlas [-h] [-o OUT] [--with-ancient] [--ancient-ref PATH]
+                 [--download-aadr] [--cache-dir DIR] [--export-figures DIR]
+                 [-q] [-V]
+                 raw_file
+```
+
+| Flag | Description |
+| :--- | :--- |
+| `raw_file` | Path to raw DNA file (`.txt`, `.csv`, `.gz`, or `.zip`). |
+| `-o`, `--out <file>` | Output path for the self-contained HTML report (default: `geneatlas_report.html`). |
+| `--with-ancient` | Enable 7-stream ancient-DNA analysis using the compact (~15 MB) AADR summary table. |
+| `--ancient-ref <path>` | Path to a local compact 7-stream ancient allele-frequency `.tsv.gz` table. |
+| `--download-aadr` | Download public AADR files from Harvard Dataverse and build the compact ancient table locally. |
+| `--cache-dir <dir>` | Custom cache directory for public academic datasets (default: `~/.geneatlas_cache/`). |
+| `--export-figures <dir>` | Also export standalone high-DPI `.png` copies of all generated maps and charts. |
+| `-q`, `--quiet` | Suppress terminal progress output. |
+
+---
+
+## Architecture & Repository Layout
+
+```mermaid
+flowchart LR
+    A["Raw DNA File<br/>(.txt / .csv / .zip)"] --> B["geneatlas.parser<br/>Auto-format, Sex & ROH"]
+    C["~/.geneatlas_cache/<br/>HGDP 53 · ISOGG · AADR"] --> D["geneatlas.ancestry<br/>53 Pops · 1,378 Pairs · Het"]
+    B --> D
+    D --> E["geneatlas.chromosome_painting<br/>5-Way Diploid/Haploid HMM"]
+    B --> F["geneatlas.lineages & traits<br/>ISOGG Y-DNA · Traits · Sweeps"]
+    B --> G["geneatlas.ancient<br/>7-Stream Ancient MLE"]
+    D & E & F & G --> H["geneatlas.plots<br/>Cartopy + Natural Earth"]
+    H --> I["geneatlas.report<br/>Offline HTML + Lightbox"]
+```
+
+```text
+GeneAtlas/
+├── geneatlas/
+│   ├── __init__.py              # Package metadata & version
+│   ├── __main__.py              # `python -m geneatlas` entry point
+│   ├── cli.py                   # CLI argument parser & 7-stage pipeline runner
+│   ├── parser.py                # Auto-detect AncestryDNA, 23andMe, MyHeritage, FTDNA + sex & ROH
+│   ├── references.py            # Certifi-verified local cache (~/.geneatlas_cache/) & metadata
+│   ├── ancestry.py              # 53-pop closeness, 1,378-pair mixture oracle & heterozygosity
+│   ├── chromosome_painting.py   # 5-way continental (EUR/SAS/EAS/AFR/AMR) HMM + Chr X analysis
+│   ├── ancient.py               # 7-stream ancient ancestry estimator & AADR packed-GENO builder
+│   ├── lineages.py              # ISOGG Y-DNA phylogenetic caller & sub-branch elimination
+│   ├── traits.py                # Non-medical traits, archaic tag SNPs & positive-selection sweeps
+│   ├── plots.py                 # Cartopy Equal Earth maps, karyogram & Matplotlib charts
+│   └── report.py                # Self-contained Georgia editorial HTML builder with lightbox
+├── scripts/
+│   └── build_ancient_ref.py     # Standalone Harvard Dataverse AADR -> compact .tsv.gz builder
+├── tests/
+│   └── test_geneatlas.py        # Offline synthetic test suite (zero personal data)
+├── .github/workflows/ci.yml     # Automated multi-Python CI test workflow
+├── pyproject.toml
+├── requirements.txt
+└── LICENSE
+```
 
 ---
 
 ## How to Download Your Raw DNA File
 
-If you haven't exported your raw DNA data yet, here is how to download it from the major consumer testing services:
-
 ### AncestryDNA
-1. Sign in at **ancestry.com** (or your regional Ancestry site) and go to **DNA → Settings** (gear icon, top right).
-2. Scroll down to **Actions → Download DNA Data** and click **Download**.
-3. Re-enter your password and confirm the verification email they send you.
-4. Click the link in the email to download the `.zip` archive, and unzip it (or pass the `.zip` directly to `geneatlas`).
+1. Sign in at **ancestry.com** and open **DNA → Settings** (gear icon, top right).
+2. Scroll to **Actions → Download DNA Data** and click **Download**.
+3. Confirm your password and email verification link, then pass the downloaded `.zip` (or unzipped `.txt`) directly to `geneatlas`.
 
 ### 23andMe
-1. Sign in at **23andme.com** and click your profile name in the top right → **Settings**.
-2. Scroll to **23andMe Data** and click **View** (or **Request Your Raw Data**).
-3. Complete the identity verification step and wait for the email notification that your download is ready.
-4. Download the `.zip` file containing your `genome_*.txt` file.
+1. Sign in at **23andme.com** and open **Settings → 23andMe Data → View**.
+2. Request your raw data download, complete verification, and pass the downloaded `.zip` / `genome_*.txt` file to `geneatlas`.
 
 ### MyHeritage
 1. Sign in at **myheritage.com** and go to **DNA → Manage DNA kits**.
-2. Click the three dots (`⋯`) next to your kit and choose **Download kit**.
-3. Accept the prompt and click the download link sent to your email to get your `.csv` (inside a `.zip`).
+2. Click `⋯` next to your kit → **Download kit**, follow the email link, and pass the `.zip` / `.csv` to `geneatlas`.
 
 ### FamilyTreeDNA (FTDNA)
 1. Sign in at **familytreedna.com** and open **Family Finder → Download Raw Data**.
-2. Choose **Build 37 Raw Data Concatenated** (`.csv.gz` or `.csv`) and save it locally.
+2. Download **Build 37 Raw Data Concatenated** (`.csv` or `.csv.gz`) and pass it to `geneatlas`.
+
+---
+
+## Running Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ---
 
 ## Scientific & Legal Disclaimer
 
-- **Non-medical & educational use only:** GeneAtlas is an open-source educational and research tool for exploring ancestry, population genetics, and non-clinical traits. It does **not** analyze disease risk, clinical diagnostics, or medical variants, and is not a substitute for professional medical or genetic counseling.
-- **No affiliation:** GeneAtlas is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Ancestry.com, 23andMe, MyHeritage, or FamilyTreeDNA. All third-party product names are trademarks of their respective owners and are referenced solely to describe compatible raw-file export formats.
-- **Reference attribution:** Uses public allele frequency data from the Stanford/CEPH Human Genome Diversity Project (HGDP) via UCSC Genome Browser, Y-DNA phylogeny data from ISOGG / `23andMe/yhaplo`, and public-domain cartographic boundaries from Natural Earth.
+- **Non-medical & educational use only:** GeneAtlas is an open-source educational and population-genetics tool for exploring ancestry, human evolutionary history, and non-clinical traits. It does **not** analyze disease risk, clinical diagnostics, or medical variants, and is not a substitute for professional medical or genetic counseling.
+- **No affiliation:** GeneAtlas is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Ancestry.com, 23andMe, MyHeritage, or FamilyTreeDNA.
+- **Academic attribution:** Reference analyses build on public allele-frequency data from the Stanford/CEPH Human Genome Diversity Project (Li et al. 2008; UCSC Genome Browser `hgdpGeo`), Y-DNA phylogeny curation from ISOGG and `23andMe/yhaplo` (Poznik 2016), the Allen Ancient DNA Resource (Mallick et al. 2024, `doi:10.7910/DVN/FFIDCW`), and public-domain vector cartography from Natural Earth.
