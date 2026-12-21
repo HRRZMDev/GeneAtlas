@@ -85,7 +85,7 @@ def _build_executive_summary(
 
     if ancestry.is_admixed_midpoint or (bp.region1 != bp.region2 and bp.weight2_pct >= 12.0):
         parts.append(
-            f"Across {ancestry.n_snps:,} unambiguous autosomal SNPs compared against the 53-population HGDP reference panel, "
+            f"Across {ancestry.n_snps:,} unambiguous autosomal SNPs compared against {len(ancestry.closeness_53)} reference populations ({'HGDP + 1000 Genomes' if len(ancestry.closeness_53) > 53 else 'HGDP'}), "
             f"your genome is best modeled as a <b>two-way mixture of ≈{bp.weight1_pct:.0f}% {_esc(bp.region1)}-like</b> "
             f"(closest reference: <b>{_esc(bp.pretty1)}</b>) and <b>≈{bp.weight2_pct:.0f}% {_esc(bp.region2)}-like</b> "
             f"(closest reference: <b>{_esc(bp.pretty2)}</b>)."
@@ -94,7 +94,7 @@ def _build_executive_summary(
         top1 = ancestry.closeness_53[0]
         top2 = ancestry.closeness_53[1]
         parts.append(
-            f"Across {ancestry.n_snps:,} unambiguous autosomal SNPs compared against the 53-population HGDP reference panel, "
+            f"Across {ancestry.n_snps:,} unambiguous autosomal SNPs compared against {len(ancestry.closeness_53)} reference populations ({'HGDP + 1000 Genomes' if len(ancestry.closeness_53) > 53 else 'HGDP'}), "
             f"your genome clusters most closely with <b>{_esc(top1.region)}</b> populations "
             f"(closest references: <b>{_esc(top1.pretty_name)}</b> and <b>{_esc(top2.pretty_name)}</b>)."
         )
@@ -167,7 +167,7 @@ def build_html_report(
   <tr><td>Genotyped markers</td><td><b>{dna.called_snps:,}</b> called SNPs out of {dna.total_rows:,} rows ({dna.call_rate_pct:.2f}% call rate; {dna.missing_snps:,} no-calls)</td></tr>
   <tr><td>Genetic sex</td><td><b>{_esc(sex_disp)}</b></td></tr>
   <tr><td>Runs of homozygosity (ROH &ge;1.5 Mb)</td><td>{roh['n_segments']} segments, {roh['total_mb']:.1f} Mb total (longest {roh['max_mb']:.1f} Mb): {_esc(roh['interpretation'])}</td></tr>
-  <tr><td>HGDP 53-population overlap</td><td><b>{ancestry.n_snps:,}</b> unambiguous non-palindromic autosomal SNPs ({ancestry.n_flipped:,} minus-strand alleles auto-aligned)</td></tr>
+  <tr><td>Reference-panel overlap</td><td><b>{ancestry.n_snps:,}</b> unambiguous non-palindromic autosomal SNPs ({ancestry.n_flipped:,} minus-strand alleles auto-aligned)</td></tr>
 </table>
 """.strip()
     sections.append(("Your data & quality checks", sec1))
@@ -181,15 +181,15 @@ def build_html_report(
         for r in ancestry.closeness_53[:10]
     )
     sec2 = f"""
-{_img_tag(figures.map_global_closeness_b64, "Equal Earth world map of genetic closeness across 53 HGDP populations")}
-<p>Every genotyped non-palindromic autosomal SNP in your raw file was compared locally against the published allele frequencies of all <b>53 Stanford/CEPH Human Genome Diversity Project (HGDP)</b> world populations, computing both exact diploid Hardy&ndash;Weinberg log-likelihood and root-mean-square (RMS) allele-frequency distance.</p>
-{_img_tag(figures.chart_53_ethnicities_b64, "Ranked horizontal bar chart of genetic closeness across all 53 HGDP world populations")}
+{_img_tag(figures.map_global_closeness_b64, "Equal Earth world map of genetic closeness across reference populations")}
+<p>Every genotyped non-palindromic autosomal SNP in your raw file was compared locally against the published allele frequencies of the <b>53 Stanford/CEPH Human Genome Diversity Project (HGDP)</b> world populations (plus 20 <b>1000 Genomes</b> populations when the optional supplement is built), computing both exact diploid Hardy&ndash;Weinberg log-likelihood and root-mean-square (RMS) allele-frequency distance.</p>
+{_img_tag(figures.chart_53_ethnicities_b64, "Ranked horizontal bar chart of genetic closeness across all reference populations")}
 <table>
   <tr><th>Rank</th><th>HGDP Population</th><th>World Region</th><th>Closeness Score</th><th>Mean Log-Likelihood</th><th>RMS Distance</th></tr>
   {top5_rows}
 </table>
 """.strip()
-    sections.append(("Global genetic closeness across 53 world ethnicities", sec2))
+    sections.append(("Global genetic closeness across world populations", sec2))
 
     # -------------------------------------------------------------------------
     # Section 3: Regional Ancestry & 2-Way Mixture Oracle (1,378 Pairs)
@@ -437,16 +437,16 @@ def build_html_report(
     # Section 10: Genome-Wide Genetic Diversity (Heterozygosity)
     # -------------------------------------------------------------------------
     het_cmp_text = (
-        "higher than the expected heterozygosity of every single one of the 53 HGDP reference populations &mdash; a classic signature of <b>admixture heterozygosity</b> when parents trace back to distinct regional gene pools"
+        "higher than the expected heterozygosity of every single one of the reference populations &mdash; a classic signature of <b>admixture heterozygosity</b> when parents trace back to distinct regional gene pools"
         if ancestry.user_het_rank == 1
-        else f"ranking <b>#{ancestry.user_het_rank} out of 54</b> (your genome + all 53 HGDP reference populations)"
+        else f"ranking <b>#{ancestry.user_het_rank} out of {len(ancestry.closeness_53) + 1}</b> (your genome + all {len(ancestry.closeness_53)} reference populations)"
     )
     sec10 = f"""
 {_img_tag(figures.chart_heterozygosity_b64, "Genome-wide heterozygosity compared against HGDP global populations")}
 <p>Across the {ancestry.n_snps:,} non-palindromic autosomal SNPs shared with the HGDP panel, your observed heterozygosity (fraction of sites where your maternal and paternal chromosome copies carry different alleles) is <b>{ancestry.user_het_pct:.2f}%</b>, {het_cmp_text}.</p>
 <p class="small">Technical note: consumer genotyping arrays (such as AncestryDNA, 23andMe, MyHeritage, and FTDNA) were designed primarily around variants common in Eurasian cohorts, so Sub-Saharan African populations appear lower in chip-SNP heterozygosity than they truly are in whole-genome sequencing.</p>
 """.strip()
-    sections.append(("Genetic diversity (heterozygosity) vs. 53 global populations", sec10))
+    sections.append(("Genetic diversity (heterozygosity) vs. global populations", sec10))
 
     # -------------------------------------------------------------------------
     # Section 11: Methods, Privacy & Scientific Disclaimers
@@ -454,7 +454,7 @@ def build_html_report(
     sec11 = f"""
 <ul>
   <li><b>100% Local Privacy Architecture:</b> Generated locally by <b>GeneAtlas v{_esc(__version__)}</b> in Python. Your raw genotype file was parsed in memory on your own machine and was never uploaded to any external server. All maps and charts are embedded directly in this file with zero external scripts or network calls.</li>
-  <li><b>Reference Datasets:</b> Stanford/CEPH Human Genome Diversity Project (HGDP-CEPH, 53 global populations, Li et al. 2008 / Cavalli-Sforza 2005) via UCSC Genome Browser (<code>hgdpGeo</code>); International Society of Genetic Genealogy (ISOGG) Y-DNA phylogeny curated by <code>23andMe/yhaplo</code> (Poznik 2016); Allen Ancient DNA Resource (AADR, Mallick et al. 2024) when ancient decomposition is enabled; and public-domain vector cartography from Natural Earth (1:50m &amp; 1:10m).</li>
+  <li><b>Reference Datasets:</b> Stanford/CEPH Human Genome Diversity Project (HGDP-CEPH, 53 global populations, Li et al. 2008 / Cavalli-Sforza 2005) via UCSC Genome Browser (<code>hgdpGeo</code>); optionally 20 1000 Genomes Project populations (The 1000 Genomes Project Consortium 2015) taken from the AADR release; International Society of Genetic Genealogy (ISOGG) Y-DNA phylogeny curated by <code>23andMe/yhaplo</code> (Poznik 2016); Allen Ancient DNA Resource (AADR, Mallick et al. 2024) when ancient decomposition is enabled; and public-domain vector cartography from Natural Earth (1:50m &amp; 1:10m).</li>
   <li><b>Statistical Models:</b> Exact diploid Hardy&ndash;Weinberg allele-frequency log-likelihood and RMS distance across non-palindromic autosomal SNPs; closed-form Gram-matrix screening across all 1,378 population pairs followed by bounded maximum-likelihood mixture optimization; leave-one-chromosome-out block-jackknife 95% confidence intervals; and a 15-state diploid / 5-state haploid forward&ndash;backward Hidden Markov Model for local-ancestry chromosome painting.</li>
   <li><b>Non-Medical Educational Use Only:</b> GeneAtlas analyzes ancestry, population genetics, and non-clinical traits only. It does not evaluate disease risk, pharmacogenomics, or clinical diagnostics, and is not medical advice.</li>
 </ul>

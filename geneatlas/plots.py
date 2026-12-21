@@ -185,7 +185,8 @@ def plot_global_closeness_map(ancestry: AncestryResults, save_path: Path | None 
     cbar.ax.tick_params(labelsize=8)
 
     ax.set_title(
-        f"Global genetic closeness across 53 ethnic populations (HGDP reference, {ancestry.n_snps:,} SNPs)",
+        f"Global genetic closeness across {len(ancestry.closeness_53)} reference populations "
+        f"({'HGDP + 1000 Genomes' if len(ancestry.closeness_53) > 53 else 'HGDP'}, {ancestry.n_snps:,} SNPs)",
         fontsize=13.0, fontweight="bold", color="#222222", pad=12, loc="left",
     )
 
@@ -194,7 +195,7 @@ def plot_global_closeness_map(ancestry: AncestryResults, save_path: Path | None 
         + (
             "Note: single-population closeness peaks across both parental clusters and intermediate regions due to the admixture midpoint effect."
             if ancestry.is_admixed_midpoint
-            else "Scores reflect exact diploid allele-frequency log-likelihood scaled across all 53 HGDP populations."
+            else "Scores reflect exact diploid allele-frequency log-likelihood scaled across all reference populations."
         )
     )
     ax.text(0.5, -0.22, foot, transform=ax.transAxes, ha="center", va="top", fontsize=7.3, color="#666666")
@@ -346,7 +347,7 @@ def plot_dynamic_regional_map(
         ci_lo, ci_hi = ancestry.region_ci_95_pct.get(reg_name, (max(0.0, pct_val - 4.0), min(100.0, pct_val + 4.0)))
         lines = [
             f"{reg_name}-like: ≈{pct_val:.0f}%",
-            f"Best HGDP fits: {top_names}",
+            f"Best reference fits: {top_names}",
         ]
         if idx == 0 and lineages.is_male and lineages.y_haplogroup_short:
             mt_part = f" · mtDNA {lineages.mt_haplogroup}" if lineages.mt_haplogroup and "Not" not in lineages.mt_haplogroup and "Unresolved" not in lineages.mt_haplogroup else ""
@@ -376,7 +377,7 @@ def plot_dynamic_regional_map(
     )
     ax.text(
         0.5, -0.18,
-        "Cartography: Natural Earth 1:50m / 1:10m (Equal Earth projection). Highlighted polygons reflect HGDP genetic reference affinity, not modern citizenship or borders.",
+        "Cartography: Natural Earth 1:50m / 1:10m (Equal Earth projection). Highlighted polygons reflect genetic reference-panel affinity, not modern citizenship or borders.",
         transform=ax.transAxes, ha="center", va="top", fontsize=7.3, color="#777777",
     )
     return _fig_to_b64(fig, save_path)
@@ -389,12 +390,16 @@ def plot_ranked_53_chart(ancestry: AncestryResults, save_path: Path | None = Non
     plt.rcParams["font.family"] = "DejaVu Sans"
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.8, 8.2), dpi=210, facecolor="white", sharey=False)
 
-    left_data = ancestry.closeness_53[:27][::-1]
-    right_data = ancestry.closeness_53[27:][::-1]
+    n_all = len(ancestry.closeness_53)
+    half = (n_all + 1) // 2
+    left_data = ancestry.closeness_53[:half][::-1]
+    right_data = ancestry.closeness_53[half:][::-1]
+    if n_all > 53:
+        fig.set_size_inches(11.8, 8.2 * half / 27)
 
     for ax, subset, title_sub in [
-        (ax1, left_data, "Closest 27 populations (Ranks 1–27)"),
-        (ax2, right_data, "More distant 26 populations (Ranks 28–53)"),
+        (ax1, left_data, f"Closest {half} populations (Ranks 1–{half})"),
+        (ax2, right_data, f"More distant {n_all - half} populations (Ranks {half + 1}–{n_all})"),
     ]:
         y = np.arange(len(subset))
         scores = [r.closeness_score for r in subset]
@@ -415,7 +420,7 @@ def plot_ranked_53_chart(ancestry: AncestryResults, save_path: Path | None = Non
         ax.grid(axis="x", linestyle=":", linewidth=0.5, color="#CCCCCC", zorder=0)
 
     fig.suptitle(
-        f"Your genetic closeness to all 53 HGDP world ethnicities ({ancestry.n_snps:,} autosomal SNPs)",
+        f"Your genetic closeness to all {len(ancestry.closeness_53)} reference populations ({ancestry.n_snps:,} autosomal SNPs)",
         fontsize=13.0, fontweight="bold", color="#222222", y=0.99,
     )
     handles = [mpatches.Patch(facecolor=col, label=reg) for reg, col in REGION_COLORS.items()]
@@ -602,6 +607,75 @@ def plot_ancient_sources_chart(ancient: AncientResults, save_path: Path | None =
 # =============================================================================
 # 7. Deep History: Ancient Ancestry Streams & Holocene Migrations Cartopy Map
 # =============================================================================
+# Each route group is drawn when any of its streams is a meaningful part of the user's ancestry,
+# so the map adapts to people of any background instead of always showing the same regions.
+# Coordinates are (lon, lat); dates are approximate and summarise published ancient-DNA and
+# archaeological syntheses.
+MIGRATION_GROUPS: list[dict] = [
+    {
+        "streams": ("WHG",),
+        "blobs": [(3.0, 48.0, 17.0, 10.5, 10, "WHG", 0.27)],
+        "labels": [(1.0, 45.8, "Western\nHunter-Gatherers\n(≈{WHG}%)", "WHG")],
+        "arrows": [], "sites": [],
+    },
+    {
+        "streams": ("Anatolia_N",),
+        "blobs": [(33.0, 39.0, 12.0, 5.5, -5, "Anatolia_N", 0.30)],
+        "labels": [(33.0, 38.8, "Anatolian Farmers\n~6500 BC (≈{Anatolia_N}%)", "Anatolia_N")],
+        "arrows": [(29.0, 40.0, 11.5, 47.0, "Anatolia_N", -0.18, 2.5), (27.5, 38.0, 1.5, 41.5, "Anatolia_N", -0.26, 2.2)],
+        "sites": [],
+    },
+    {
+        "streams": ("Steppe_EMBA",),
+        "blobs": [(44.0, 49.5, 18.0, 7.5, 5, "Steppe_EMBA", 0.30)],
+        "labels": [(44.0, 49.5, "Pontic–Caspian Steppe\nYamnaya ~3000 BC (≈{Steppe_EMBA}%)", "Steppe_EMBA")],
+        "arrows": [(36.0, 49.5, 12.5, 51.5, "Steppe_EMBA", -0.18, 2.8), (10.5, 51.8, -1.8, 53.0, "Steppe_EMBA", -0.16, 2.6),
+                   (51.5, 51.0, 61.5, 53.0, "Steppe_EMBA", -0.15, 2.6)],
+        "sites": [(-1.8, 53.0, "Beaker Britain\n~2450 BC{beaker}", (-7.5, 57.5), "Steppe_EMBA"),
+                  (11.5, 51.5, "Corded Ware\n~2500 BC", (13.0, 56.8), "Steppe_EMBA"),
+                  (60.2, 52.5, "Sintashta\n~2000 BC", (66.5, 55.5), "Steppe_EMBA")],
+    },
+    {
+        "streams": ("Iran_N", "AASI_proxy"),
+        "blobs": [(51.0, 33.0, 11.5, 7.5, -20, "Iran_N", 0.27), (78.0, 19.5, 11.0, 13.0, 10, "AASI_proxy", 0.27)],
+        "labels": [(50.5, 33.2, "Iranian Farmers\n~8000 BC (≈{Iran_N}%)", "Iran_N"),
+                   (79.0, 17.8, "Ancient South Indian\nhunter-gatherers (≈{AASI_proxy}%)", "AASI_proxy")],
+        "arrows": [(55.5, 32.0, 67.5, 29.0, "Iran_N", 0.14, 2.4), (75.5, 22.5, 70.5, 28.0, "AASI_proxy", -0.15, 2.3),
+                   (62.5, 52.0, 71.8, 35.3, "Steppe_EMBA", -0.18, 2.6)],
+        "sites": [(72.36, 34.77, "Swat Valley\n~1800–1000 BC", (79.5, 37.5), "Steppe_EMBA"),
+                  (68.5, 28.2, "Indus Periphery\n~3300–2000 BC", (56.5, 22.5), "Iran_N")],
+    },
+    {
+        "streams": ("East_Asian",),
+        "blobs": [(112.0, 35.0, 16.0, 9.0, 8, "East_Asian", 0.27)],
+        "labels": [(112.0, 35.0, "Yellow River farmers\n~7000 BC (≈{East_Asian}%)", "East_Asian")],
+        "arrows": [(113.0, 30.0, 105.5, 16.5, "East_Asian", 0.18, 2.4), (119.0, 36.0, 131.0, 33.5, "East_Asian", -0.2, 2.2),
+                   (121.0, 23.5, 122.0, 13.0, "East_Asian", -0.2, 2.2), (122.5, 12.0, 112.0, -2.0, "East_Asian", 0.2, 2.0)],
+        "sites": [(105.5, 16.5, "Rice farmers into\nSE Asia ~2500 BC", (98.0, 9.0), "East_Asian"),
+                  (131.0, 33.5, "Yayoi Japan\n~1000 BC", (136.5, 39.5), "East_Asian"),
+                  (121.0, 23.5, "Austronesian expansion\nfrom Taiwan ~3000 BC", (131.0, 21.0), "East_Asian")],
+    },
+    {
+        "streams": ("Sub_Saharan_African",),
+        "blobs": [(10.0, 7.0, 14.0, 9.0, 0, "Sub_Saharan_African", 0.27)],
+        "labels": [(8.5, 7.5, "West–Central Africa\n(≈{Sub_Saharan_African}%)", "Sub_Saharan_African")],
+        "arrows": [(13.0, 4.5, 33.0, -2.0, "Sub_Saharan_African", -0.2, 2.4), (14.0, 2.0, 25.0, -24.0, "Sub_Saharan_African", 0.2, 2.4)],
+        "sites": [(33.0, -2.0, "Bantu expansion\nto East Africa ~1000 BC", (44.0, 3.0), "Sub_Saharan_African"),
+                  (25.0, -24.0, "Bantu expansion to\nsouthern Africa ~AD 300", (38.0, -28.0), "Sub_Saharan_African")],
+    },
+]
+LABEL_COLORS = {
+    "WHG": "#2C5680", "Anatolia_N": "#3D6B2F", "Steppe_EMBA": "#8F5F0D", "Iran_N": "#7D2826",
+    "AASI_proxy": "#4B3270", "East_Asian": "#4A4E52", "Sub_Saharan_African": "#222222",
+}
+
+
+def _active_migration_groups(p: dict[str, float], threshold: float = 8.0) -> list[dict]:
+    """Groups whose streams reach `threshold` percent, always including the user's largest stream."""
+    top = max(p, key=lambda k: p.get(k, 0.0)) if p else None
+    return [g for g in MIGRATION_GROUPS if any(p.get(s, 0.0) >= threshold or s == top for s in g["streams"])]
+
+
 def plot_ancient_migrations_map(
     ancient: AncientResults,
     lineages: LineageResults,
@@ -609,15 +683,35 @@ def plot_ancient_migrations_map(
 ) -> str:
     plt.rcParams["font.family"] = "DejaVu Sans"
     p = ancient.proportions_pct
-    has_east_or_afr = (p.get("East_Asian", 0.0) >= 12.0) or (p.get("Sub_Saharan_African", 0.0) >= 12.0)
+    groups = _active_migration_groups(p)
 
-    proj = ccrs.EqualEarth(central_longitude=40 if not has_east_or_afr else 52)
-    fig = plt.figure(figsize=(11.8, 6.6), dpi=210, facecolor="white")
+    lons: list[float] = []
+    lats: list[float] = []
+    for g in groups:
+        for bl in g["blobs"]:
+            lons += [bl[0] - bl[2] / 2, bl[0] + bl[2] / 2]
+            lats += [bl[1] - bl[3] / 2, bl[1] + bl[3] / 2]
+        for ar in g["arrows"]:
+            lons += [ar[0], ar[2]]
+            lats += [ar[1], ar[3]]
+        for st in g["sites"]:
+            lons += [st[0], st[3][0]]
+            lats += [st[1], st[3][1]]
+    lon_min, lon_max = max(-180.0, min(lons) - 9), min(180.0, max(lons) + 9)
+    lat_min, lat_max = max(-58.0, min(lats) - 7), min(75.0, max(lats) + 7)
+    if lon_max - lon_min < 60:
+        mid = 0.5 * (lon_min + lon_max)
+        lon_min, lon_max = mid - 30, mid + 30
+    if lat_max - lat_min < 35:
+        mid = 0.5 * (lat_min + lat_max)
+        lat_min, lat_max = mid - 17.5, mid + 17.5
+
+    proj = ccrs.EqualEarth(central_longitude=0.5 * (lon_min + lon_max))
+    aspect = (lon_max - lon_min) / max(lat_max - lat_min, 1.0)
+    fig_w = float(np.clip(5.2 * aspect * 0.85 + 1.4, 7.4, 11.8))
+    fig = plt.figure(figsize=(fig_w, 6.6), dpi=210, facecolor="white")
     ax = fig.add_subplot(1, 1, 1, projection=proj)
-    if has_east_or_afr:
-        ax.set_extent([-22, 136, -15, 64], crs=ccrs.PlateCarree())
-    else:
-        ax.set_extent([-13, 93, 7, 62], crs=ccrs.PlateCarree())
+    ax.set_extent([lon_min, lon_max, lat_min, lat_max], crs=ccrs.PlateCarree())
 
     ax.set_facecolor(C_OCEAN)
     ax.add_feature(cfeature.LAND.with_scale("50m"), facecolor=C_LAND, edgecolor="none", zorder=1)
@@ -631,92 +725,49 @@ def plot_ancient_migrations_map(
         t = np.linspace(0, 2 * np.pi, 120)
         a, b = 0.5 * w_deg, 0.5 * h_deg
         th = np.deg2rad(ang)
-        lons = lon + a * np.cos(t) * np.cos(th) - b * np.sin(t) * np.sin(th)
-        lats = lat + a * np.cos(t) * np.sin(th) + b * np.sin(t) * np.cos(th)
-        ax.fill(lons, lats, transform=ccrs.PlateCarree(), facecolor=color, alpha=alpha, edgecolor=color, linewidth=1.4, linestyle="--", zorder=5)
+        bl_lons = lon + a * np.cos(t) * np.cos(th) - b * np.sin(t) * np.sin(th)
+        bl_lats = lat + a * np.cos(t) * np.sin(th) + b * np.sin(t) * np.cos(th)
+        ax.fill(bl_lons, bl_lats, transform=ccrs.PlateCarree(), facecolor=color, alpha=alpha, edgecolor=color, linewidth=1.4, linestyle="--", zorder=5)
 
     def draw_arrow(lon1: float, lat1: float, lon2: float, lat2: float, color: str, rad: float = -0.18, lw: float = 2.6) -> None:
-        p1 = _proj_pt(ax, lon1, lat1)
-        p2 = _proj_pt(ax, lon2, lat2)
         arr = FancyArrowPatch(
-            p1, p2, connectionstyle=f"arc3,rad={rad}",
+            _proj_pt(ax, lon1, lat1), _proj_pt(ax, lon2, lat2), connectionstyle=f"arc3,rad={rad}",
             arrowstyle="-|>,head_length=8,head_width=5",
             color=color, linewidth=lw, alpha=0.92, zorder=8,
             path_effects=[pe.withStroke(linewidth=lw + 2.2, foreground="white", alpha=0.85)],
         )
         ax.add_patch(arr)
 
-    draw_blob(3.0, 48.0, 17.0, 10.5, 10, ANCIENT_COLORS["WHG"])
-    draw_blob(33.0, 39.0, 12.0, 5.5, -5, ANCIENT_COLORS["Anatolia_N"], alpha=0.30)
-    draw_blob(44.0, 49.5, 18.0, 7.5, 5, ANCIENT_COLORS["Steppe_EMBA"], alpha=0.30)
-    draw_blob(51.0, 33.0, 11.5, 7.5, -20, ANCIENT_COLORS["Iran_N"])
-    draw_blob(78.0, 19.5, 11.0, 13.0, 10, ANCIENT_COLORS["AASI_proxy"])
-
-    if has_east_or_afr:
-        if p.get("East_Asian", 0.0) >= 8.0:
-            draw_blob(112.0, 34.5, 18.0, 12.0, 8, ANCIENT_COLORS["East_Asian"])
-        if p.get("Sub_Saharan_African", 0.0) >= 8.0:
-            draw_blob(8.0, 7.5, 18.0, 11.0, 0, ANCIENT_COLORS["Sub_Saharan_African"])
-
-    # Canonical Holocene migration routes
-    draw_arrow(29.0, 40.0, 11.5, 47.0, ANCIENT_COLORS["Anatolia_N"], rad=-0.18, lw=2.5)
-    draw_arrow(27.5, 38.0, 1.5, 41.5, ANCIENT_COLORS["Anatolia_N"], rad=-0.26, lw=2.2)
-    draw_arrow(36.0, 49.5, 12.5, 51.5, ANCIENT_COLORS["Steppe_EMBA"], rad=-0.18, lw=2.8)
-    draw_arrow(10.5, 51.8, -1.8, 53.0, ANCIENT_COLORS["Steppe_EMBA"], rad=-0.16, lw=2.6)
-    draw_arrow(51.5, 51.0, 61.5, 53.0, ANCIENT_COLORS["Steppe_EMBA"], rad=-0.15, lw=2.6)
-    draw_arrow(62.5, 52.0, 71.8, 35.3, ANCIENT_COLORS["Steppe_EMBA"], rad=-0.18, lw=2.6)
-    draw_arrow(55.5, 32.0, 67.5, 29.0, ANCIENT_COLORS["Iran_N"], rad=0.14, lw=2.4)
-    draw_arrow(75.5, 22.5, 70.5, 28.0, ANCIENT_COLORS["AASI_proxy"], rad=-0.15, lw=2.3)
-
     beaker_note = f"\n({lineages.y_haplogroup_short})" if (lineages.is_male and lineages.y_haplogroup_short.startswith("R1b")) else ""
-    sites = [
-        (-1.8, 53.0, f"Beaker Britain\n~2450 BC{beaker_note}", (-7.5, 57.5), ANCIENT_COLORS["Steppe_EMBA"]),
-        (11.5, 51.5, "Corded Ware\n~2500 BC", (13.0, 56.8), ANCIENT_COLORS["Steppe_EMBA"]),
-        (60.2, 52.5, "Sintashta\n~2000 BC", (66.5, 55.5), ANCIENT_COLORS["Steppe_EMBA"]),
-        (72.36, 34.77, "Swat Valley\n~1800–1000 BC", (79.5, 37.5), ANCIENT_COLORS["Steppe_EMBA"]),
-        (68.5, 28.2, "Indus Periphery\n~3300–2000 BC", (56.5, 22.5), ANCIENT_COLORS["Iran_N"]),
-    ]
-    for lon, lat, label, (tlon, tlat), col in sites:
-        px, py = _proj_pt(ax, lon, lat)
-        tx, ty = _proj_pt(ax, tlon, tlat)
-        ax.scatter([px], [py], s=48, facecolor=col, edgecolor="#222222", linewidth=1.0, zorder=11)
-        ax.annotate(
-            label, xy=(px, py), xytext=(tx, ty),
-            fontsize=7.5, color="#222222", fontweight="medium", ha="center", va="center",
-            bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor="#CCCCCC", lw=0.7, alpha=0.92),
-            arrowprops=dict(arrowstyle="-", color="#555555", lw=0.8),
-            zorder=10,
-        )
-
-    src_labels = [
-        (1.0, 45.8, f"Western\nHunter-Gatherers\n(≈{p.get('WHG', 0):.0f}%)", "#2C5680"),
-        (33.0, 38.8, f"Anatolian Farmers\n~6500 BC (≈{p.get('Anatolia_N', 0):.0f}%)", "#3D6B2F"),
-        (44.0, 49.5, f"Pontic–Caspian Steppe\nYamnaya ~3000 BC (≈{p.get('Steppe_EMBA', 0):.0f}%)", "#8F5F0D"),
-        (50.5, 33.2, f"Iranian Farmers\n~8000 BC (≈{p.get('Iran_N', 0):.0f}%)", "#7D2826"),
-        (79.0, 17.8, f"AASI proxy\n(≈{p.get('AASI_proxy', 0):.0f}%)", "#4B3270"),
-    ]
-    for lon, lat, txt, col in src_labels:
-        ax.text(
-            lon, lat, txt, transform=ccrs.PlateCarree(),
-            fontsize=8.2, fontweight="bold", color=col,
-            ha="center", va="center", path_effects=HALO, zorder=9,
-        )
-
-    ax.text(
-        20.5, 43.2, "~6500 BC", transform=ccrs.PlateCarree(),
-        fontsize=7.4, color="#3D6B2F", fontweight="bold", ha="center", path_effects=HALO_THIN, zorder=9,
-    )
+    fmt = {k: f"{v:.0f}" for k, v in p.items()}
+    fmt["beaker"] = beaker_note
+    for g in groups:
+        for lon, lat, w, h, ang, stream, alpha in g["blobs"]:
+            draw_blob(lon, lat, w, h, ang, ANCIENT_COLORS[stream], alpha)
+        for lon1, lat1, lon2, lat2, stream, rad, lw in g["arrows"]:
+            draw_arrow(lon1, lat1, lon2, lat2, ANCIENT_COLORS[stream], rad=rad, lw=lw)
+        for lon, lat, label, (tlon, tlat), stream in g["sites"]:
+            px, py = _proj_pt(ax, lon, lat)
+            ax.scatter([px], [py], s=48, facecolor=ANCIENT_COLORS[stream], edgecolor="#222222", linewidth=1.0, zorder=11)
+            ax.annotate(
+                label.format(**fmt), xy=(px, py), xytext=_proj_pt(ax, tlon, tlat),
+                fontsize=7.5, color="#222222", fontweight="medium", ha="center", va="center",
+                bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor="#CCCCCC", lw=0.7, alpha=0.92),
+                arrowprops=dict(arrowstyle="-", color="#555555", lw=0.8), zorder=10,
+            )
+        for lon, lat, txt, stream in g["labels"]:
+            ax.text(
+                lon, lat, txt.format(**fmt), transform=ccrs.PlateCarree(),
+                fontsize=8.2, fontweight="bold", color=LABEL_COLORS[stream],
+                ha="center", va="center", path_effects=HALO, zorder=9,
+            )
 
     ax.set_title(
         "Deep history: ancient ancestry streams & Holocene migrations",
         fontsize=13.4, fontweight="bold", color="#222222", pad=12, loc="left",
     )
-
     handles = [
-        mpatches.Patch(
-            facecolor=ANCIENT_COLORS[s], alpha=0.88,
-            label=f"{ANCIENT_LABELS[s]} (≈{p.get(s, 0.0):.1f}%)",
-        )
+        mpatches.Patch(facecolor=ANCIENT_COLORS[s], alpha=0.88, label=f"{ANCIENT_LABELS[s]} (≈{p.get(s, 0.0):.1f}%)")
         for s in ANCIENT_STREAMS
         if p.get(s, 0.0) >= 1.5
     ]
@@ -726,8 +777,9 @@ def plot_ancient_migrations_map(
     )
     ax.text(
         0.5, -0.18,
-        "Cartography: Natural Earth 1:50m (Equal Earth projection). Routes summarize peer-reviewed ancient-DNA syntheses (Lazaridis et al. 2014; Haak et al. 2015; Olalde et al. 2018; Narasimhan et al. 2019).",
-        transform=ax.transAxes, ha="center", va="top", fontsize=7.3, color="#777777",
+        "Natural Earth 1:50m, Equal Earth projection. Routes shown only for streams of ≥8% (and your largest stream);\n"
+        "dates approximate published ancient-DNA and archaeological syntheses. The 7-stream model has no Indigenous American or Oceanian source.",
+        transform=ax.transAxes, ha="center", va="top", fontsize=7.0, color="#777777",
     )
     return _fig_to_b64(fig, save_path)
 

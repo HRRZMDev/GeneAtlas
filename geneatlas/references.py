@@ -328,6 +328,8 @@ class ReferenceBundle:
     pop_names: list[str]
     pop_coords: dict[str, tuple[float, float]]
     yhaplo_dir: Path
+    kgp_supplement_path: Path | None = None
+    kgp_profiles_path: Path | None = None
 
 
 def ssl_context() -> ssl.SSLContext:
@@ -448,10 +450,30 @@ def ensure_references(
                 quiet=quiet,
             )
 
+    from .supplement import PROFILES_FILENAME, SUPPLEMENT_FILENAME
+
+    sup = cdir / SUPPLEMENT_FILENAME
+    prof = cdir / PROFILES_FILENAME
     return ReferenceBundle(
         cache_dir=cdir,
         hgdp_gz_path=hgdp_gz,
         pop_names=pop_names,
         pop_coords=pop_coords,
         yhaplo_dir=yhaplo_dir,
+        kgp_supplement_path=sup if sup.exists() else None,
+        kgp_profiles_path=prof if prof.exists() else None,
     )
+
+
+# 1000 Genomes supplement populations (used only when the optional supplement has been built).
+def _register_kgp_populations() -> None:
+    from .supplement import KGP_POPS
+
+    for code, (pretty, lat, lon, region, spec) in KGP_POPS.items():
+        TRUE_COORDS.setdefault(code, (lat, lon))
+        PRETTY_NAME.setdefault(code, pretty)
+        REGION_MAP.setdefault(code, region)
+        REGION_NATURAL_EARTH.setdefault(region, {}).setdefault("strong_pops", {}).setdefault(code, spec)
+
+
+_register_kgp_populations()

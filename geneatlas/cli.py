@@ -56,6 +56,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--aadr-prefix",
+        default=None,
+        metavar="PREFIX",
+        help=(
+            "Build the ancient table and the 1000 Genomes reference supplement from AADR files you have "
+            "already downloaded (PREFIX.ind/.snp/.geno, e.g. ~/Downloads/v66.p1_1240K.aadr.patch.PUB)."
+        ),
+    )
+    parser.add_argument(
         "--cache-dir",
         default=None,
         metavar="DIR",
@@ -104,16 +113,23 @@ def main(argv: list[str] | None = None) -> int:
 
     # 2. Ensure local reference cache
     log("[2/7] Checking local public reference cache (~/.geneatlas_cache/) ...")
+    if args.aadr_prefix:
+        from .references import get_default_cache_dir
+        from .supplement import build_from_aadr_prefix
+
+        log("      Building AADR ancient table + 1000 Genomes supplement from local files (one-off) ...")
+        build_from_aadr_prefix(args.aadr_prefix, get_default_cache_dir(args.cache_dir), quiet=args.quiet)
     refs = ensure_references(cache_dir=args.cache_dir, quiet=args.quiet)
 
     # 3. Global 53-population closeness, 1,378-pair mixture oracle & heterozygosity
-    log("[3/7] Computing 53-population closeness, 1,378-pair mixture oracle & heterozygosity ...")
+    panel = "HGDP + 1000 Genomes" if refs.kgp_supplement_path else "HGDP"
+    log(f"[3/7] Computing population closeness ({panel}), 2-way mixture oracle & heterozygosity ...")
     matched, ancestry = analyze_ancestry(dna, refs)
     bp = ancestry.top_2way_pairs[0]
     log(
         f"      Matched {ancestry.n_snps:,} unambiguous SNPs | "
         f"Top 2-way fit: {bp.weight1_pct:.0f}% {bp.pretty1} + {bp.weight2_pct:.0f}% {bp.pretty2} | "
-        f"Heterozygosity: {ancestry.user_het_pct:.2f}% (rank #{ancestry.user_het_rank}/54)"
+        f"Heterozygosity: {ancestry.user_het_pct:.2f}% (rank #{ancestry.user_het_rank}/{len(ancestry.closeness_53) + 1})"
     )
 
     # 4. Local-ancestry chromosome painting HMM (Chr 1-22 + Chr X)
@@ -136,19 +152,25 @@ def main(argv: list[str] | None = None) -> int:
         log(f"      Genetic sex XX (Y-DNA skipped) | mtDNA: {lineages.mt_haplogroup}")
 
     # 6. Optional ancient ancestry streams
-    want_ancient = bool(args.with_ancient or args.ancient_ref or args.download_aadr)
+    want_ancient = bool(args.with_ancient or args.ancient_ref or args.download_aadr or args.aadr_prefix)
     if want_ancient:
         log("[6/7] Estimating 7-stream ancient ancestry proportions ...")
     else:
         log("[6/7] Ancient-DNA module not enabled (pass --with-ancient or --download-aadr to include) ...")
     ancient = estimate_ancient_ancestry(
         dna,
-        with_ancient=args.with_ancient,
+        with_ancient=bool(args.with_ancient or args.aadr_prefix),
         ancient_ref=args.ancient_ref,
         download_aadr=args.download_aadr,
         cache_dir=args.cache_dir,
         quiet=args.quiet,
     )
+    if ancient.available and refs.kgp_profiles_path is not None:
+        from .supplement import KGP_CODES, load_profiles
+
+        profs = load_profiles(refs.kgp_profiles_path)
+        nearest = [r.pop for r in ancestry.closeness_53 if r.pop in KGP_CODES][:8]
+        ancient.comparison_profiles = [(profs[c]["name"], profs[c]["profile_pct"]) for c in nearest if c in profs]
     if ancient.available:
         summary_anc = ", ".join(f"{k}={v:.0f}%" for k, v in ancient.proportions_pct.items() if v >= 4.0)
         log(f"      Ancient streams ({ancient.n_snps:,} SNPs): {summary_anc}")

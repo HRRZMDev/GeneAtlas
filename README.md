@@ -98,6 +98,18 @@ python scripts/build_ancient_ref.py --download --panel compatibility_HO
 
 ---
 
+## Extra Reference Populations: 1000 Genomes (`--aadr-prefix`)
+
+HGDP has no samples from several large populations (for example England, Ireland, Pakistani Punjab, Bangladesh or South India), so people from those backgrounds get matched to the nearest stand-in. The AADR release also contains the **1000 Genomes Project** genomes, so GeneAtlas can add **20 unadmixed 1000 Genomes populations** from Europe, South Asia, East Asia and Africa (British, NW European, Finnish, Iberian, Tuscan, Punjabi, Gujarati, Bengali, Telugu, Sri Lankan Tamil, Han, Southern Han, Dai, Kinh, Japanese, Yoruba, Esan, Luhya, Gambian, Mende):
+
+```bash
+geneatlas your_raw_dna.txt --aadr-prefix ~/Downloads/v66.p1_1240K.aadr.patch.PUB --out report.html
+```
+
+This builds, locally and once, a per-SNP allele-frequency table for the 20 populations (no individual genotypes) and each population's ancient-stream profile. The closeness ranking, mixture models and maps then use all 73 populations, and the ancient-ancestry comparison bars show the 1000 Genomes populations closest to *you* rather than a fixed list. The migrations map likewise draws only the routes relevant to your own ancestry streams.
+
+---
+
 ## CLI Reference
 
 ```text
@@ -114,6 +126,7 @@ usage: geneatlas [-h] [-o OUT] [--with-ancient] [--ancient-ref PATH]
 | `--with-ancient` | Enable 7-stream ancient-DNA analysis using the compact (~15 MB) AADR summary table. |
 | `--ancient-ref <path>` | Path to a local compact 7-stream ancient allele-frequency `.tsv.gz` table. |
 | `--download-aadr` | Download public AADR files from Harvard Dataverse and build the compact ancient table locally. |
+| `--aadr-prefix <prefix>` | Build the ancient table **and** the 1000 Genomes reference supplement from AADR files you already downloaded (`<prefix>.ind/.snp/.geno`). One-off; results are cached. |
 | `--cache-dir <dir>` | Custom cache directory for public academic datasets (default: `~/.geneatlas_cache/`). |
 | `--export-figures <dir>` | Also export standalone high-DPI `.png` copies of all generated maps and charts. |
 | `-q`, `--quiet` | Suppress terminal progress output. |
@@ -144,7 +157,8 @@ GeneAtlas/
 │   ├── references.py            # Certifi-verified local cache (~/.geneatlas_cache/) & metadata
 │   ├── ancestry.py              # 53-pop closeness, 1,378-pair mixture oracle & heterozygosity
 │   ├── chromosome_painting.py   # 5-way continental (EUR/SAS/EAS/AFR/AMR) HMM + Chr X analysis
-│   ├── ancient.py               # 7-stream ancient ancestry estimator & AADR packed-GENO builder
+│   ├── ancient.py               # 7-stream ancient ancestry estimator & AADR GENO/TGENO builder
+│   ├── supplement.py            # Optional 1000 Genomes reference supplement built from AADR
 │   ├── lineages.py              # ISOGG Y-DNA phylogenetic caller & sub-branch elimination
 │   ├── traits.py                # Non-medical traits, archaic tag SNPs & positive-selection sweeps
 │   ├── plots.py                 # Cartopy Equal Earth maps, karyogram & Matplotlib charts

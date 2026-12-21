@@ -197,5 +197,65 @@ class TestAncientTransposedGeno(unittest.TestCase):
                 self.assertAlmostEqual(float(rows[f"rs{s + 1}"][5 + k]), g.sum() / (2 * len(g)), places=3)
 
 
+class TestKgpSupplement(unittest.TestCase):
+    """1000 Genomes supplement: TGENO pooling and ancient-profile fitting on synthetic data."""
+
+    def test_build_and_profiles(self) -> None:
+        from geneatlas.supplement import KGP_CODES, build_kgp_supplement, fit_ancient_profiles, load_profiles
+
+        rng = np.random.default_rng(11)
+        n_per, n_snp = 10, 1500
+        pools = list(KGP_CODES)
+        n_ind = len(pools) * n_per
+        anc_f = rng.uniform(0.05, 0.95, size=(n_snp, len(ANCIENT_STREAMS)))
+        w_true = rng.dirichlet(np.ones(len(ANCIENT_STREAMS)), size=len(pools))
+        pop_f = anc_f @ w_true.T
+        G = np.vstack([rng.binomial(2, pop_f[:, j], size=(n_per, n_snp)) for j in range(len(pools))])
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            with open(t / "k.ind", "w") as f:
+                for c in pools:
+                    for k in range(n_per):
+                        f.write(f"{c}{k}.DG\tM\t{c}\n")
+            with open(t / "k.snp", "w") as f:
+                for s_ in range(n_snp):
+                    f.write(f"rs{s_ + 1}\t{s_ % 22 + 1}\t0.0\t{1000 + s_}\tA\tG\n")
+            rlen = max(48, math.ceil(n_snp / 4))
+            with open(t / "k.geno", "wb") as f:
+                f.write(f"TGENO {n_ind} {n_snp} 0 0".encode().ljust(48, b"\0"))
+                for i in range(n_ind):
+                    rec = bytearray(rlen)
+                    for s_ in range(n_snp):
+                        rec[s_ // 4] |= int(G[i, s_]) << ((3 - s_ % 4) * 2)
+                    f.write(bytes(rec))
+            sup = build_kgp_supplement(t / "k.ind", t / "k.snp", t / "k.geno", t / "sup.tsv.gz", quiet=True)
+            anc = t / "anc.tsv.gz"
+            with gzip.open(anc, "wt") as f:
+                f.write("rsid\tchrom\tpos\tref\talt\t" + "\t".join(ANCIENT_STREAMS) + "\n")
+                for s_ in range(n_snp):
+                    f.write(f"rs{s_ + 1}\t{s_ % 22 + 1}\t{1000 + s_}\tA\tG\t" + "\t".join(f"{x:.4f}" for x in anc_f[s_]) + "\n")
+            prof = load_profiles(fit_ancient_profiles(sup, anc, t / "prof.json", quiet=True))
+        self.assertEqual(set(prof), set(pools))
+        for j, c in enumerate(pools[:5]):
+            est = np.array([prof[c]["profile_pct"][s] for s in ANCIENT_STREAMS]) / 100.0
+            self.assertLess(np.abs(est - w_true[j]).max(), 0.12, c)
+
+
+class TestMigrationMapGroups(unittest.TestCase):
+    """The migrations map shows routes relevant to each user's ancestry, not a fixed region."""
+
+    def test_groups_follow_ancestry(self) -> None:
+        from geneatlas.plots import _active_migration_groups
+
+        def streams(p):
+            return {s for g in _active_migration_groups(p) for s in g["streams"]}
+
+        east = dict(WHG=0, Anatolia_N=1, Steppe_EMBA=1, Iran_N=1, AASI_proxy=2, East_Asian=93, Sub_Saharan_African=2)
+        afr = dict(WHG=1, Anatolia_N=3, Steppe_EMBA=1, Iran_N=1, AASI_proxy=1, East_Asian=1, Sub_Saharan_African=92)
+        eur = dict(WHG=22, Anatolia_N=33, Steppe_EMBA=35, Iran_N=5, AASI_proxy=1, East_Asian=2, Sub_Saharan_African=2)
+        self.assertEqual(streams(east), {"East_Asian"})
+        self.assertEqual(streams(afr), {"Sub_Saharan_African"})
+        self.assertEqual(streams(eur), {"WHG", "Anatolia_N", "Steppe_EMBA"})
+
 if __name__ == "__main__":
     unittest.main()

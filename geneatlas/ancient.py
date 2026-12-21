@@ -68,16 +68,8 @@ ANCIENT_COLORS: dict[str, str] = {
     "Sub_Saharan_African": "#45484C",
 }
 
-REFERENCE_ANCIENT_PROFILES: list[tuple[str, dict[str, float]]] = [
-    ("English", {"WHG": 21, "Anatolia_N": 29, "Steppe_EMBA": 30, "Iran_N": 5, "AASI_proxy": 7, "East_Asian": 4, "Sub_Saharan_African": 4}),
-    ("Orcadian (Scotland)", {"WHG": 21, "Anatolia_N": 27, "Steppe_EMBA": 31, "Iran_N": 5, "AASI_proxy": 7, "East_Asian": 5, "Sub_Saharan_African": 4}),
-    ("Spanish", {"WHG": 19, "Anatolia_N": 35, "Steppe_EMBA": 24, "Iran_N": 5, "AASI_proxy": 7, "East_Asian": 5, "Sub_Saharan_African": 5}),
-    ("Sardinian", {"WHG": 17, "Anatolia_N": 44, "Steppe_EMBA": 17, "Iran_N": 6, "AASI_proxy": 6, "East_Asian": 4, "Sub_Saharan_African": 6}),
-    ("Pathan (NW Pakistan)", {"WHG": 7, "Anatolia_N": 17, "Steppe_EMBA": 25, "Iran_N": 13, "AASI_proxy": 18, "East_Asian": 14, "Sub_Saharan_African": 6}),
-    ("Sindhi", {"WHG": 6, "Anatolia_N": 15, "Steppe_EMBA": 24, "Iran_N": 13, "AASI_proxy": 21, "East_Asian": 15, "Sub_Saharan_African": 6}),
-    ("Punjabi", {"WHG": 5, "Anatolia_N": 11, "Steppe_EMBA": 20, "Iran_N": 10, "AASI_proxy": 27, "East_Asian": 21, "Sub_Saharan_African": 6}),
-    ("Gujarati", {"WHG": 6, "Anatolia_N": 12, "Steppe_EMBA": 23, "Iran_N": 11, "AASI_proxy": 23, "East_Asian": 18, "Sub_Saharan_African": 7}),
-]
+# Comparison profiles are computed from data (see geneatlas.supplement) and chosen per report.
+REFERENCE_ANCIENT_PROFILES: list[tuple[str, dict[str, float]]] = []
 
 # Exact AADR group labels per pool (sample-ID suffixes such as .DG/.SG are stripped before matching).
 # Exact matching avoids pulling in outliers/admixed groups that merely contain a token
@@ -549,7 +541,7 @@ def estimate_ancient_ancestry(
         status_note=(
             f"Computed locally across {len(g_arr):,} unambiguous autosomal SNPs against the "
             f"7-stream ancient allele-frequency panel (`{ref_path.name}`). "
-            "Comparison bars for reference populations are indicative values from a separate supervised "
-            "ADMIXTURE run with the same seven sources, so compare them loosely."
+            "Comparison bars show the 1000 Genomes populations closest to you, each fitted against the "
+            "same seven-stream panel from its allele frequencies (when the optional supplement is built)."
         ),
     )

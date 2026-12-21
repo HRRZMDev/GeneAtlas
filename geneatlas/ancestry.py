@@ -130,6 +130,14 @@ def match_hgdp_snps(dna: ParsedDNA, refs: ReferenceBundle) -> HGDPMatchedData:
 
     n_flipped = 0
 
+    supp = None
+    n_kgp = 0
+    if refs.kgp_supplement_path is not None:
+        from .supplement import KGP_CODES, load_supplement
+
+        supp = load_supplement(refs.kgp_supplement_path, set(all_snps))
+        n_kgp = len(KGP_CODES)
+
     with gzip.open(refs.hgdp_gz_path, "rt", encoding="utf-8") as f:
         for line in f:
             p = line.rstrip("\n").split("\t")
@@ -165,6 +173,20 @@ def match_hgdp_snps(dna: ParsedDNA, refs: ReferenceBundle) -> HGDPMatchedData:
                 continue
 
             pos_hg19 = int(p[3])
+            if is_auto and supp is not None:
+                hit = supp.get(rsid)
+                if hit is None:
+                    continue
+                s_ref, s_alt, s_f = hit
+                if anc == s_ref or COMP[anc] == s_ref:
+                    f_anc = s_f
+                elif anc == s_alt or COMP[anc] == s_alt:
+                    f_anc = 1.0 - s_f
+                else:
+                    continue
+                freqs = np.concatenate([freqs, f_anc.astype(np.float32)])
+            elif is_x and supp is not None:
+                freqs = np.concatenate([freqs, np.full(n_kgp, np.nan, dtype=np.float32)])
             if is_auto:
                 g_anc = (1 if a1 == target_anc else 0) + (1 if a2 == target_anc else 0)
                 auto_chrom_l.append(AUTOSOME_CHROMS[hgdp_chr])
@@ -189,9 +211,17 @@ def match_hgdp_snps(dna: ParsedDNA, refs: ReferenceBundle) -> HGDPMatchedData:
             f"Only {len(auto_g_l)} autosomal SNPs overlapped with HGDP (expected >50,000 for standard microarrays)."
         )
 
+    pop_names = list(refs.pop_names)
+    pop_coords = dict(refs.pop_coords)
+    if supp is not None:
+        from .supplement import KGP_CODES, KGP_POPS
+
+        pop_names += list(KGP_CODES)
+        pop_coords.update({c: (KGP_POPS[c][1], KGP_POPS[c][2]) for c in KGP_CODES})
+
     return HGDPMatchedData(
-        pop_names=refs.pop_names,
-        pop_coords=refs.pop_coords,
+        pop_names=pop_names,
+        pop_coords=pop_coords,
         n_auto_snps=len(auto_g_l),
         n_flipped=n_flipped,
         auto_chrom=np.asarray(auto_chrom_l, dtype=np.uint8),
@@ -200,7 +230,7 @@ def match_hgdp_snps(dna: ParsedDNA, refs: ReferenceBundle) -> HGDPMatchedData:
         auto_freqs=np.vstack(auto_f_l),
         x_pos=np.asarray(x_pos_l, dtype=np.int32) if x_pos_l else np.empty(0, dtype=np.int32),
         x_g_anc=np.asarray(x_g_l, dtype=np.uint8) if x_g_l else np.empty(0, dtype=np.uint8),
-        x_freqs=np.vstack(x_f_l) if x_f_l else np.empty((0, 53), dtype=np.float32),
+        x_freqs=np.vstack(x_f_l) if x_f_l else np.empty((0, len(pop_names)), dtype=np.float32),
     )
 
 
@@ -323,8 +353,9 @@ def analyze_ancestry(dna: ParsedDNA, refs: ReferenceBundle) -> tuple[HGDPMatched
     best_single_total_ll = float(sum_ll[order_single[0]])
 
     ls_candidates: list[tuple[float, int, int, float]] = []
-    for i in range(53):
-        for j in range(i + 1, 53):
+    n_pops = len(pop_names)
+    for i in range(n_pops):
+        for j in range(i + 1, n_pops):
             denom = diag_g[i] - 2.0 * gram[i, j] + diag_g[j]
             if denom <= 1e-9:
                 alpha = 0.5
