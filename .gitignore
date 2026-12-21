@@ -1,0 +1,26 @@
+# Strictly prevent accidental commits of personal DNA data or generated reports!
+raw-data/
+raw_data/
+reports/
+output/
+*.html
+*AncestryDNA*
+*23andMe*
+*MyHeritage*
+*FTDNA*
+*genome_*.txt
+*raw_dna*
+
+# Local reference cache (auto-downloaded on first run)
+.geneatlas_cache/
+cache/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
