@@ -192,7 +192,8 @@ def build_html_report(
     sections.append(("Global genetic closeness across world populations", sec2))
 
     # -------------------------------------------------------------------------
-    # Section 3: Regional Ancestry & 2-Way Mixture Oracle (1,378 Pairs)
+    # Section 3: Regional Ancestry & 2-Way Mixture Oracle
+    _n_pairs = len(ancestry.closeness_53) * (len(ancestry.closeness_53) - 1) // 2
     # -------------------------------------------------------------------------
     reg_rows = "".join(
         f"<tr><td><b>{_esc(reg)}</b></td><td><b>{pct:.1f}%</b></td>"
@@ -215,13 +216,13 @@ def build_html_report(
   <tr><th>World Region</th><th>Estimated Share</th><th>95% Block-Jackknife CI</th></tr>
   {reg_rows}
 </table>
-<h3>Top 2-way population mixture models (out of all 1,378 HGDP pairs tested)</h3>
+<h3>Top 2-way population mixture models (out of all {_n_pairs:,} population pairs tested)</h3>
 <table>
   <tr><th>Rank</th><th>2-Way Mixture Model</th><th>Regions</th><th>&Delta; Log-Likelihood vs. Best Single Pop</th><th>RMS Distance</th></tr>
   {pair_rows}
 </table>
 """.strip()
-    sections.append(("Regional affinity & 2-way mixture oracle (1,378 pairs)", sec3))
+    sections.append((f"Regional affinity & 2-way mixture oracle ({_n_pairs:,} pairs)", sec3))
 
     # -------------------------------------------------------------------------
     # Section 4: Chromosome Painting & Maternal X-Chromosome Ancestry
@@ -455,7 +456,7 @@ def build_html_report(
 <ul>
   <li><b>100% Local Privacy Architecture:</b> Generated locally by <b>GeneAtlas v{_esc(__version__)}</b> in Python. Your raw genotype file was parsed in memory on your own machine and was never uploaded to any external server. All maps and charts are embedded directly in this file with zero external scripts or network calls.</li>
   <li><b>Reference Datasets:</b> Stanford/CEPH Human Genome Diversity Project (HGDP-CEPH, 53 global populations, Li et al. 2008 / Cavalli-Sforza 2005) via UCSC Genome Browser (<code>hgdpGeo</code>); optionally 20 1000 Genomes Project populations (The 1000 Genomes Project Consortium 2015) taken from the AADR release; International Society of Genetic Genealogy (ISOGG) Y-DNA phylogeny curated by <code>23andMe/yhaplo</code> (Poznik 2016); Allen Ancient DNA Resource (AADR, Mallick et al. 2024) when ancient decomposition is enabled; and public-domain vector cartography from Natural Earth (1:50m &amp; 1:10m).</li>
-  <li><b>Statistical Models:</b> Exact diploid Hardy&ndash;Weinberg allele-frequency log-likelihood and RMS distance across non-palindromic autosomal SNPs; closed-form Gram-matrix screening across all 1,378 population pairs followed by bounded maximum-likelihood mixture optimization; leave-one-chromosome-out block-jackknife 95% confidence intervals; and a 15-state diploid / 5-state haploid forward&ndash;backward Hidden Markov Model for local-ancestry chromosome painting.</li>
+  <li><b>Statistical Models:</b> Exact diploid Hardy&ndash;Weinberg allele-frequency log-likelihood and RMS distance across non-palindromic autosomal SNPs; closed-form Gram-matrix screening across all {_n_pairs:,} population pairs followed by bounded maximum-likelihood mixture optimization; leave-one-chromosome-out block-jackknife 95% confidence intervals; and a 15-state diploid / 5-state haploid forward&ndash;backward Hidden Markov Model for local-ancestry chromosome painting.</li>
   <li><b>Non-Medical Educational Use Only:</b> GeneAtlas analyzes ancestry, population genetics, and non-clinical traits only. It does not evaluate disease risk, pharmacogenomics, or clinical diagnostics, and is not medical advice.</li>
 </ul>
 """.strip()
