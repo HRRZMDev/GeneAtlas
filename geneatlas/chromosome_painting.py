@@ -55,8 +55,16 @@ class ChromosomePaintingResults:
     max_minor_tract_mb: float
 
 
+# Below this genome-wide share a continent is treated as model noise rather than painted.
+MIN_ACTIVE_PRIOR = 0.08
+
+
 def _build_continental_freqs(freqs_53: np.ndarray, pop_names: list[str]) -> np.ndarray:
-    cols = [freqs_53[:, [pop_names.index(p) for p in CONTINENT_POPS[c] if p in pop_names]].mean(axis=1) for c in CONTINENT_ORDER]
+    cols = []
+    for c in CONTINENT_ORDER:
+        sub = freqs_53[:, [pop_names.index(p) for p in CONTINENT_POPS[c] if p in pop_names]]
+        # 1000 Genomes columns have no chr X data (NaN); average whatever is available per SNP
+        cols.append(np.nanmean(sub, axis=1) if np.isnan(sub).any() else sub.mean(axis=1))
     return np.column_stack(cols).astype(np.float64)
 
 
@@ -224,9 +232,13 @@ def paint_chromosomes(
     dna: ParsedDNA, matched: HGDPMatchedData, ancestry: AncestryResults, rate_g: float = 4.0
 ) -> ChromosomePaintingResults:
     raw_priors = np.array([ancestry.continent_priors.get(c, 0.0) for c in CONTINENT_ORDER], dtype=np.float64)
-    active_idxs = [i for i, w in enumerate(raw_priors) if w >= 0.025] or [int(np.argmax(raw_priors))]
+    active_idxs = [i for i, w in enumerate(raw_priors) if w >= MIN_ACTIVE_PRIOR] or [int(np.argmax(raw_priors))]
 
-    pi = np.where(raw_priors >= 0.025, raw_priors, 1e-5)
+    # Continents below the threshold are removed from the HMM entirely (prior 0): at a tiny
+    # non-zero prior, short noisy stretches (e.g. the HLA region) still get painted as them.
+    pi = np.zeros(len(raw_priors), dtype=np.float64)
+    pi[active_idxs] = np.asarray(raw_priors, dtype=np.float64)[active_idxs]
+    pi /= pi.sum()
     pi /= pi.sum()
     active_continents = [CONTINENT_ORDER[i] for i in sorted(active_idxs, key=lambda idx: -pi[idx])]
 

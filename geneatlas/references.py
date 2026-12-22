@@ -474,6 +474,11 @@ def _register_kgp_populations() -> None:
         PRETTY_NAME.setdefault(code, pretty)
         REGION_MAP.setdefault(code, region)
         REGION_NATURAL_EARTH.setdefault(region, {}).setdefault("strong_pops", {}).setdefault(code, spec)
+    cont = {"Europe": "EUR", "Central & South Asia": "SAS", "East/SE Asia & Siberia": "EAS", "Sub-Saharan Africa": "AFR"}
+    for code, (_p, _la, _lo, region, _s) in KGP_POPS.items():
+        c = cont.get(region)
+        if c and code not in CONTINENT_POPS[c]:
+            CONTINENT_POPS[c] = tuple(CONTINENT_POPS[c]) + (code,)
 
 
 _register_kgp_populations()

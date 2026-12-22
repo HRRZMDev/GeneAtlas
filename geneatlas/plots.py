@@ -224,13 +224,13 @@ def plot_dynamic_regional_map(
         active_regs = [(best_pair.region1, best_pair.weight1_pct), (best_pair.region2, best_pair.weight2_pct)]
         # Also include a 3rd region if regional MLE shows >= 12%
         for reg, pct in sorted(ancestry.region_proportions_pct.items(), key=lambda kv: -kv[1]):
-            if reg not in {r for r, _ in active_regs} and pct >= 12.0 and len(active_regs) < 3:
+            if reg not in {r for r, _ in active_regs} and pct >= 12.0 and len(active_regs) < 3 and ancestry.region_ci_95_pct.get(reg, (pct, pct))[0] >= 3.0:
                 active_regs.append((reg, pct))
     else:
         active_regs = [
             (reg, pct)
             for reg, pct in sorted(ancestry.region_proportions_pct.items(), key=lambda kv: -kv[1])
-            if pct >= 8.0
+            if pct >= 8.0 and ancestry.region_ci_95_pct.get(reg, (pct, pct))[0] >= 3.0
         ][:3]
         if not active_regs:
             top_reg = ancestry.closeness_53[0].region

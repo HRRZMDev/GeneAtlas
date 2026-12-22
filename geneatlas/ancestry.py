@@ -297,6 +297,40 @@ def _fit_simplex_mle(
     return w_hat, se
 
 
+def _fit_simplex_fast(F: np.ndarray, g: np.ndarray) -> np.ndarray:
+    """Point estimate of a diploid-likelihood mixture over many populations (no jackknife)."""
+    Fc = np.clip(F.astype(np.float64), 0.005, 0.995)
+    m0, m1, m2 = g == 0, g == 1, g == 2
+    n, k = len(g), Fc.shape[1]
+
+    def nll(w: np.ndarray) -> float:
+        p = np.clip(Fc @ w, 1e-4, 1 - 1e-4)
+        return -float(2 * np.log(1 - p[m0]).sum() + np.log(2 * p[m1] * (1 - p[m1])).sum() + 2 * np.log(p[m2]).sum()) / n
+
+    def grad(w: np.ndarray) -> np.ndarray:
+        p = np.clip(Fc @ w, 1e-4, 1 - 1e-4)
+        d = np.where(m0, -2.0 / (1 - p), np.where(m1, (1 - 2 * p) / (p * (1 - p)), 2.0 / p))
+        return -(Fc.T @ d) / n
+
+    res = minimize(nll, np.full(k, 1.0 / k), jac=grad, method="SLSQP", bounds=[(0.0, 1.0)] * k,
+                   constraints=[{"type": "eq", "fun": lambda w: float(w.sum() - 1.0)}], options={"maxiter": 300})
+    w = np.clip(res.x, 0.0, 1.0)
+    return w / w.sum()
+
+
+def _tailored_pool(F: np.ndarray, idxs: list[int], w_pop: np.ndarray) -> np.ndarray:
+    """A region's reference pool: its populations weighted by how well each fits this person.
+
+    Averaging every population in a region equally makes the pool unrepresentative for people
+    from its edges (e.g. northern Europeans against a southern-leaning HGDP Europe), and the
+    mismatch then leaks into neighbouring regions as false minor ancestry.
+    """
+    ww = w_pop[idxs]
+    if ww.sum() > 1e-3:
+        return F[:, idxs] @ (ww / ww.sum())
+    return np.nanmean(F[:, idxs], axis=1)
+
+
 def analyze_ancestry(dna: ParsedDNA, refs: ReferenceBundle) -> tuple[HGDPMatchedData, AncestryResults]:
     """Run all global HGDP closeness, 1,378-pair 2-way mixture, regional MLE, and heterozygosity analyses."""
     matched = match_hgdp_snps(dna, refs)
@@ -434,10 +468,11 @@ def analyze_ancestry(dna: ParsedDNA, refs: ReferenceBundle) -> tuple[HGDPMatched
     for idx, fit in enumerate(top_cross, 1):
         top_cross[idx - 1] = dataclasses.replace(fit, rank=idx)
 
+    w_pop = _fit_simplex_fast(F, g)
     reg_cols = []
     for reg in REGION_ORDER:
         idxs = [i for i, pn in enumerate(pop_names) if REGION_MAP[pn] == reg]
-        reg_cols.append(F[:, idxs].mean(axis=1))
+        reg_cols.append(_tailored_pool(F64, idxs, w_pop))
     reg_pool = np.column_stack(reg_cols)
     reg_w, reg_se = _fit_simplex_mle(reg_pool, g, matched.auto_chrom)
 
@@ -450,13 +485,16 @@ def analyze_ancestry(dna: ParsedDNA, refs: ReferenceBundle) -> tuple[HGDPMatched
         for k in range(len(REGION_ORDER))
     }
 
-    cont_cols = []
-    for c_code in CONTINENT_ORDER:
-        idxs = [pop_names.index(p) for p in CONTINENT_POPS[c_code] if p in pop_names]
-        cont_cols.append(F[:, idxs].mean(axis=1))
-    cont_pool = np.column_stack(cont_cols)
-    cont_w, _ = _fit_simplex_mle(cont_pool, g, matched.auto_chrom)
-    continent_priors = {CONTINENT_ORDER[k]: round(float(cont_w[k]), 4) for k in range(len(CONTINENT_ORDER))}
+    # Continental priors for chromosome painting come from the same regional estimate shown in the
+    # report, so the two never disagree. West Eurasian regions map to EUR; Oceania (no own pool) to EAS.
+    region_to_cont = {
+        "Europe": "EUR", "Caucasus / Middle East": "EUR", "Central & South Asia": "SAS",
+        "East/SE Asia & Siberia": "EAS", "Oceania": "EAS", "Sub-Saharan Africa": "AFR", "Americas": "AMR",
+    }
+    cont_acc = {c: 0.0 for c in CONTINENT_ORDER}
+    for k, reg in enumerate(REGION_ORDER):
+        cont_acc[region_to_cont[reg]] += float(reg_w[k])
+    continent_priors = {c: round(v, 4) for c, v in cont_acc.items()}
 
     best_pair = top_2way[0]
     best_single = closeness_53[0]
